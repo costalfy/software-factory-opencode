@@ -1,11 +1,12 @@
 """Tests for the OpenCode agent, command and project configuration port."""
 
 import json
+import re
 import unittest
 
 import yaml
 
-from support import REPO
+from support import REPO, load_script
 
 AGENTS = REPO / ".opencode" / "agents"
 COMMAND = REPO / ".opencode" / "commands" / "factory.md"
@@ -90,18 +91,18 @@ class CommandTests(unittest.TestCase):
         for phrase in ("subagent", "sessionID", "job session", "job merge",
                        "Job folder:", "quoted data", "base_branch"):
             self.assertIn(phrase, text, phrase)
-        self.assertIn("gh pr merge", text)
+        self.assertIn("factory/bin/forge mr merge", text)
         self.assertIn("/factory run", text)
 
     def test_approver_decision_semantics_match_upstream(self):
         command = COMMAND.read_text()
         approver = (AGENTS / "approver.md").read_text()
-        for phrase in ("job merge <id>", "gh pr merge", "APPROVE", "ESCALATE"):
+        for phrase in ("job merge <id>", "factory/bin/forge mr merge", "APPROVE", "ESCALATE"):
             self.assertIn(phrase, command, phrase)
         self.assertNotIn("job handoff", command)
         self.assertNotIn("human makes the final merge", command)
         self.assertIn("merges the PR with no human looking", approver)
-        self.assertIn("runs `gh pr merge`", approver)
+        self.assertIn("factory/bin/forge mr merge", approver)
         for condition in ("money, access or identity", "deploy, CI or hosting",
                           "database schema", "adds a\n  dependency",
                           "product or business decision"):
@@ -116,6 +117,19 @@ class CommandTests(unittest.TestCase):
         self.assertIn("REJECT", text)
         self.assertIn("needs-human", text)
         self.assertIn("WAIT FOR ALL", text)
+
+    def test_agents_never_call_a_forge_cli_directly(self):
+        pattern = re.compile(r"\b(?:gh|glab)\s")
+        for path in list(AGENTS.glob("*.md")) + [COMMAND]:
+            self.assertIsNone(pattern.search(path.read_text()), path)
+
+    def test_prompts_only_quote_declared_forge_subcommands(self):
+        declared = load_script("forge").SUBCOMMANDS
+        calls = re.compile(r"factory/bin/forge ([a-z]+)(?: ([a-z]+))?")
+        for path in list(AGENTS.glob("*.md")) + [COMMAND]:
+            for group, verb in calls.findall(path.read_text()):
+                candidates = {(group,), (group, verb)} if verb else {(group,)}
+                self.assertTrue(candidates & declared, f"{path}: forge {group} {verb or ''}".strip())
 
 
 class ProjectConfigTests(unittest.TestCase):

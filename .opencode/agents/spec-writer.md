@@ -19,7 +19,10 @@ permissions:
     resource: "*"
     effect: allow
   - action: shell
-    resource: "gh pr merge *"
+    resource: "factory/bin/forge mr merge *"
+    effect: deny
+  - action: shell
+    resource: "./factory/bin/forge mr merge *"
     effect: deny
   - action: subagent
     resource: "*"

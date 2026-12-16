@@ -6,6 +6,7 @@
   },
   "permissions": [
     { "action": "subagent", "resource": "*", "effect": "allow" },
-    { "action": "shell", "resource": "gh pr merge *", "effect": "ask" }
+    { "action": "shell", "resource": "factory/bin/forge mr merge *", "effect": "ask" },
+    { "action": "shell", "resource": "./factory/bin/forge mr merge *", "effect": "ask" }
   ]
 }
