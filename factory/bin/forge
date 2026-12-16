@@ -114,6 +114,17 @@ def split_labels(values):
     return labels
 
 
+def parse_pages(text):
+    decoder, items, index = json.JSONDecoder(), [], 0
+    text = text.strip()
+    while index < len(text):
+        obj, index = decoder.raw_decode(text, index)
+        items.extend(obj if isinstance(obj, list) else [obj])
+        while index < len(text) and text[index].isspace():
+            index += 1
+    return items
+
+
 def parse_url(text):
     """{"number", "url"} from the web URL a create command prints."""
     url = ""
@@ -130,20 +141,32 @@ def state_of(value):
     return {"OPENED": "OPEN"}.get(str(value).upper(), str(value).upper())
 
 
+def author_of(raw):
+    """The author's login, whichever spelling the forge used."""
+    author = raw.get("author") or {}
+    return author.get("login") or author.get("username") or ""
+
+
+def label_names(labels):
+    """GitLab may return label names or objects with a name; both give names."""
+    return [label if isinstance(label, str) else label["name"]
+            for label in labels or []]
+
+
 def normalize_issue(raw):
-    """The one schema both forges normalize into; GitHub spellings at this stage."""
+    """The one schema both forges normalize into; GitHub and GitLab spellings."""
     return {
-        "number": int(raw["number"]),
+        "number": int(raw.get("number", raw.get("iid"))),
         "title": raw.get("title", ""),
-        "body": raw.get("body") or "",
-        "author": (raw.get("author") or {}).get("login", ""),
+        "body": raw.get("body") or raw.get("description") or "",
+        "author": author_of(raw),
         "state": state_of(raw.get("state", "")),
-        "url": raw.get("url", ""),
-        "labels": [label["name"] for label in raw.get("labels") or []],
+        "url": raw.get("url") or raw.get("web_url") or "",
+        "labels": label_names(raw.get("labels")),
         "comments": [
-            {"author": (c.get("author") or {}).get("login", ""),
+            {"author": author_of(c),
              "body": c.get("body") or "",
-             "createdAt": c.get("createdAt", "")}
+             "createdAt": c.get("createdAt") or c.get("created_at") or ""}
             for c in raw.get("comments") or []
         ],
     }
@@ -151,32 +174,41 @@ def normalize_issue(raw):
 
 def normalize_mr(raw):
     """The normalized schema plus draft, which only merge requests carry."""
+    title = raw.get("title", "")
     return {
-        "number": int(raw["number"]),
-        "title": raw.get("title", ""),
-        "body": raw.get("body") or "",
-        "author": (raw.get("author") or {}).get("login", ""),
+        "number": int(raw.get("number", raw.get("iid"))),
+        "title": title,
+        "body": raw.get("body") or raw.get("description") or "",
+        "author": author_of(raw),
         "state": state_of(raw.get("state", "")),
-        "url": raw.get("url", ""),
-        "labels": [label["name"] for label in raw.get("labels") or []],
-        "draft": bool(raw.get("isDraft")),
+        "url": raw.get("url") or raw.get("web_url") or "",
+        "labels": label_names(raw.get("labels")),
+        "draft": bool(raw.get("isDraft") or raw.get("work_in_progress")
+                      or title.startswith("Draft:")
+                      or title.startswith("WIP:")),
     }
 
 
 def fetch_issue(number):
+    if forge_name() == "gitlab":
+        raw = json.loads(delegate("glab", "issue", "view", str(number),
+                                  "--output", "json"))
+        notes = parse_pages(delegate("glab", "api",
+                                     f"projects/:fullpath/issues/{number}/notes",
+                                     "--paginate"))
+        raw["comments"] = [note for note in notes
+                           if note and not note.get("system")]
+        return raw
     return json.loads(delegate("gh", "issue", "view", str(number),
                                "--json", ISSUE_VIEW_FIELDS))
 
 
 def fetch_mr(ref):
-    return json.loads(delegate("gh", "pr", "view", str(ref), "--json", MR_FIELDS))
-
-
-def github_only():
-    """GitLab projects get a clear refusal, never a silent fall back to gh."""
     if forge_name() == "gitlab":
-        fail("factory/config.json declares forge gitlab, "
-             "but the gitlab backend is not implemented yet")
+        return json.loads(delegate("glab", "mr", "view", str(ref),
+                                   "--output", "json"))
+    return json.loads(delegate("gh", "pr", "view", str(ref), "--json",
+                               MR_FIELDS))
 
 
 # ---- Commands ----------------------------------------------------------------
@@ -190,12 +222,29 @@ def cmd_whoami():
 
 
 def cmd_issue_view(number):
-    github_only()
     emit(normalize_issue(fetch_issue(number)))
 
 
 def cmd_issue_list(label, state):
-    github_only()
+    if forge_name() == "gitlab":
+        args = ["glab", "issue", "list"]
+        if label:
+            args += ["--label", label]
+        if state == "closed":
+            args += ["--closed"]
+        elif state == "all":
+            args += ["--all"]
+        rows, page = [], 1
+        while len(rows) < 200:
+            items = parse_pages(delegate(*args, "--per-page", "100",
+                                         "--page", str(page), "--output",
+                                         "json"))
+            rows += items
+            if len(items) < 100:
+                break
+            page += 1
+        emit([normalize_issue(row) for row in rows])
+        return
     args = ["gh", "issue", "list"]
     if label:
         args += ["--label", label]
@@ -204,12 +253,22 @@ def cmd_issue_list(label, state):
 
 
 def cmd_issue_comment(number, body):
-    github_only()
+    if forge_name() == "gitlab":
+        delegate("glab", "issue", "note", str(number), "--message", body)
+        return
     delegate("gh", "issue", "comment", str(number), "--body", body)
 
 
 def cmd_issue_create(title, body, labels):
-    github_only()
+    if forge_name() == "gitlab":
+        args = ["glab", "api", "projects/:fullpath/issues", "-X", "POST",
+                "-f", f"title={title}", "-f", f"description={body}"]
+        joined = ",".join(split_labels(labels))
+        if joined:
+            args += ["-f", f"labels={joined}"]
+        raw = json.loads(delegate(*args))
+        emit({"number": raw["iid"], "url": raw["web_url"]})
+        return
     args = ["gh", "issue", "create", "--title", title, "--body", body]
     for label in split_labels(labels):
         args += ["--label", label]
@@ -217,9 +276,16 @@ def cmd_issue_create(title, body, labels):
 
 
 def cmd_issue_label(number, add, remove):
-    github_only()
     if not add and not remove:
         fail("issue label needs --add or --remove", 2)
+    if forge_name() == "gitlab":
+        args = ["glab", "issue", "update", str(number)]
+        for label in split_labels([add] if add else []):
+            args += ["--label", label]
+        for label in split_labels([remove] if remove else []):
+            args += ["--unlabel", label]
+        delegate(*args)
+        return
     args = ["gh", "issue", "edit", str(number)]
     for label in split_labels([add] if add else []):
         args += ["--add-label", label]
@@ -229,12 +295,24 @@ def cmd_issue_label(number, add, remove):
 
 
 def cmd_mr_view(ref):
-    github_only()
     emit(normalize_mr(fetch_mr(ref)))
 
 
 def cmd_mr_list(head, state):
-    github_only()
+    if forge_name() == "gitlab":
+        args = ["glab", "mr", "list"]
+        if head:
+            args += ["--source-branch", head]
+        if state == "closed":
+            args += ["--closed"]
+        elif state == "merged":
+            args += ["--merged"]
+        elif state == "all":
+            args += ["--all"]
+        args += ["--output", "json"]
+        rows = parse_pages(delegate(*args))
+        emit([{"number": r["iid"], "url": r["web_url"]} for r in rows])
+        return
     args = ["gh", "pr", "list"]
     if head:
         args += ["--head", head]
@@ -243,7 +321,22 @@ def cmd_mr_list(head, state):
 
 
 def cmd_mr_create(draft, title, body, base, labels):
-    github_only()
+    if forge_name() == "gitlab":
+        args = ["glab", "mr", "create"]
+        if draft:
+            args += ["--draft"]
+        args += ["--title", title, "--description", body,
+                 "--target-branch", base]
+        for label in split_labels(labels):
+            args += ["--label", label]
+        args += ["--yes", "--push=false"]
+        delegate(*args)
+        # glab mr create has no documented JSON output, and mr view accepts
+        # a branch, so read the new MR back by the branch it came from.
+        branch = delegate("git", "rev-parse", "--abbrev-ref", "HEAD").strip()
+        mr = normalize_mr(fetch_mr(branch))
+        emit({"number": mr["number"], "url": mr["url"]})
+        return
     args = ["gh", "pr", "create"]
     if draft:
         args += ["--draft"]
@@ -254,18 +347,31 @@ def cmd_mr_create(draft, title, body, base, labels):
 
 
 def cmd_mr_ready(number):
-    github_only()
+    if forge_name() == "gitlab":
+        delegate("glab", "mr", "update", str(number), "--ready", "--yes")
+        return
     delegate("gh", "pr", "ready", str(number))
 
 
 def cmd_mr_comment(number, body):
-    github_only()
+    if forge_name() == "gitlab":
+        delegate("glab", "mr", "note", "create", str(number), "--message",
+                 body, "--resolvable=false")
+        return
     delegate("gh", "pr", "comment", str(number), "--body", body)
 
 
 def merge(number, method):
     """The backend-specific half of mr merge."""
-    github_only()
+    if forge_name() == "gitlab":
+        args = ["glab", "mr", "merge", str(number)]
+        if method == "squash":
+            args += ["--squash"]
+        elif method == "rebase":
+            args += ["--rebase"]
+        args += ["--auto-merge=false", "--yes"]
+        delegate(*args)
+        return
     delegate("gh", "pr", "merge", str(number), f"--{method}")
 
 
@@ -281,12 +387,28 @@ def cmd_mr_merge(number, method):
 
 
 def cmd_mr_close(number):
-    github_only()
+    if forge_name() == "gitlab":
+        delegate("glab", "mr", "close", str(number))
+        return
     delegate("gh", "pr", "close", str(number))
 
 
 def cmd_label_create(name, color, description, repo):
-    github_only()
+    if forge_name() == "gitlab":
+        # glab label create fails on an existing label, so list first and
+        # create only what is missing; --repo on both calls keeps the
+        # existence check on the same project as the create.
+        args = ["glab", "label", "list", "--output", "json", "-P", "100"]
+        if repo:
+            args += ["--repo", repo]
+        if name in label_names(parse_pages(delegate(*args))):
+            return
+        args = ["glab", "label", "create", "--name", name, "--color", color,
+                "--description", description]
+        if repo:
+            args += ["--repo", repo]
+        delegate(*args)
+        return
     args = ["gh", "label", "create", name, "--force", "--color", color,
             "--description", description]
     if repo:
@@ -361,7 +483,7 @@ def main(argv):
     p.add_argument("--name", required=True)
     p.add_argument("--color", required=True)
     p.add_argument("--description", required=True)
-    p.add_argument("--repo", help="owner/repo (github only)")
+    p.add_argument("--repo", help="owner/repo, scoped to one project")
 
     args = parser.parse_args(argv)
     if args.command == "whoami":

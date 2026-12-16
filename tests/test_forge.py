@@ -292,6 +292,302 @@ class ForgeTests(unittest.TestCase):
             ["gh", "pr", "close", "34"],
         ])
 
+    # ---- GitLab translation table (spec section 6) --------------------------
+
+    def gitlab_issue(self, **overrides):
+        issue = {"iid": 12, "title": "T", "description": "B",
+                 "author": {"username": "alice"}, "state": "opened",
+                 "web_url": "https://gitlab.example.com/g/p/-/issues/12",
+                 "labels": []}
+        issue.update(overrides)
+        return issue
+
+    def gitlab_mr(self, **overrides):
+        mr = {"iid": 34, "title": "T", "description": "B",
+              "author": {"username": "alice"}, "state": "opened",
+              "web_url": "https://gitlab.example.com/g/p/-/merge_requests/34",
+              "labels": []}
+        mr.update(overrides)
+        return mr
+
+    def test_gitlab_issue_view_fetches_notes_separately_and_drops_system_notes(self):
+        self.config(forge="gitlab")
+        self.respond(stdout=json.dumps(self.gitlab_issue(
+            title="Add a subtract function", description="Please add it.",
+            labels=["factory"])))
+        self.respond(stdout=json.dumps([
+            {"body": "assigned to @alice", "system": True,
+             "author": {"username": "alice"},
+             "created_at": "2026-12-16T09:00:00Z"},
+            {"body": "hi", "author": {"username": "bob"},
+             "created_at": "2026-12-16T10:00:00Z"},
+        ]))
+        res = self.run_forge("issue", "view", "12")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [
+            ["glab", "issue", "view", "12", "--output", "json"],
+            ["glab", "api", "projects/:fullpath/issues/12/notes", "--paginate"],
+        ])
+        self.assertEqual(json.loads(res.stdout), {
+            "number": 12,
+            "title": "Add a subtract function",
+            "body": "Please add it.",
+            "author": "alice",
+            "state": "OPEN",
+            "url": "https://gitlab.example.com/g/p/-/issues/12",
+            "labels": ["factory"],
+            "comments": [{"author": "bob", "body": "hi",
+                          "createdAt": "2026-12-16T10:00:00Z"}],
+        })
+
+    def test_gitlab_issue_view_tolerates_missing_notes(self):
+        self.config(forge="gitlab")
+        self.respond(stdout=json.dumps(self.gitlab_issue()))
+        self.respond(stdout="null")
+        res = self.run_forge("issue", "view", "12")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout)["comments"], [])
+
+    def test_gitlab_issue_list_walks_pages_until_a_short_one(self):
+        self.config(forge="gitlab")
+        def page(*iids):
+            return json.dumps([self.gitlab_issue(iid=iid) for iid in iids])
+        self.respond(stdout=page(*range(1, 101)))
+        self.respond(stdout=page(101))
+        res = self.run_forge("issue", "list", "--label", "factory")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [
+            ["glab", "issue", "list", "--label", "factory", "--per-page", "100",
+             "--page", "1", "--output", "json"],
+            ["glab", "issue", "list", "--label", "factory", "--per-page", "100",
+             "--page", "2", "--output", "json"],
+        ])
+        issues = json.loads(res.stdout)
+        self.assertEqual(len(issues), 101)
+        self.assertEqual(issues[0]["number"], 1)
+        self.assertEqual(issues[-1]["number"], 101)
+
+    def test_gitlab_issue_list_maps_state_filters(self):
+        self.config(forge="gitlab")
+        one = json.dumps([self.gitlab_issue()])
+        self.respond(stdout=one)
+        self.respond(stdout=one)
+        first = self.run_forge("issue", "list", "--state", "closed")
+        second = self.run_forge("issue", "list", "--state", "all")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.calls(), [
+            ["glab", "issue", "list", "--closed", "--per-page", "100",
+             "--page", "1", "--output", "json"],
+            ["glab", "issue", "list", "--all", "--per-page", "100",
+             "--page", "1", "--output", "json"],
+        ])
+
+    def test_gitlab_mr_view_maps_work_in_progress_and_states(self):
+        self.config(forge="gitlab")
+        self.respond(stdout=json.dumps(self.gitlab_mr(state="merged",
+                                                      work_in_progress=True)))
+        self.respond(stdout=json.dumps(self.gitlab_mr()))
+        self.respond(stdout=json.dumps(self.gitlab_mr(title="Draft: T")))
+        first = self.run_forge("mr", "view", "34")
+        second = self.run_forge("mr", "view", "34")
+        third = self.run_forge("mr", "view", "34")
+        for res in (first, second, third):
+            self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(first.stdout)["draft"], True)
+        self.assertEqual(json.loads(first.stdout)["state"], "MERGED")
+        self.assertEqual(json.loads(second.stdout)["draft"], False)
+        self.assertEqual(json.loads(second.stdout)["state"], "OPEN")
+        self.assertEqual(json.loads(third.stdout)["draft"], True)
+
+    def test_gitlab_mr_view_accepts_a_branch(self):
+        self.config(forge="gitlab")
+        self.respond(stdout=json.dumps(self.gitlab_mr()))
+        res = self.run_forge("mr", "view", "factory/001-test")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(),
+                         [["glab", "mr", "view", "factory/001-test",
+                           "--output", "json"]])
+        self.assertEqual(json.loads(res.stdout)["number"], 34)
+
+    def test_gitlab_mr_list_uses_the_source_branch(self):
+        self.config(forge="gitlab")
+        self.respond(stdout=json.dumps([
+            {"iid": 34,
+             "web_url": "https://gitlab.example.com/g/p/-/merge_requests/34"}]))
+        res = self.run_forge("mr", "list", "--head", "factory/001-test")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(),
+                         [["glab", "mr", "list", "--source-branch",
+                           "factory/001-test", "--output", "json"]])
+        self.assertEqual(json.loads(res.stdout), [
+            {"number": 34,
+             "url": "https://gitlab.example.com/g/p/-/merge_requests/34"}])
+
+    def test_gitlab_mr_create_reads_the_mr_back_by_branch(self):
+        self.config(forge="gitlab")
+        self.respond(stdout="")
+        self.respond(stdout="factory/001-test\n")
+        self.respond(stdout=json.dumps(self.gitlab_mr(
+            title="Add a subtract function", work_in_progress=True)))
+        res = self.run_forge("mr", "create", "--draft", "--title", "T",
+                             "--body", "B", "--label", "factory")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [
+            ["glab", "mr", "create", "--draft", "--title", "T",
+             "--description", "B", "--target-branch", "main",
+             "--label", "factory", "--yes", "--push=false"],
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            ["glab", "mr", "view", "factory/001-test", "--output", "json"],
+        ])
+        self.assertEqual(json.loads(res.stdout), {
+            "number": 34,
+            "url": "https://gitlab.example.com/g/p/-/merge_requests/34"})
+
+    def test_gitlab_mr_merge_disables_auto_merge(self):
+        self.config(forge="gitlab")
+        self.respond(stdout="")
+        self.respond(stdout=json.dumps(self.gitlab_mr(state="merged")))
+        res = self.run_forge("mr", "merge", "34")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [
+            ["glab", "mr", "merge", "34", "--squash", "--auto-merge=false",
+             "--yes"],
+            ["glab", "mr", "view", "34", "--output", "json"],
+        ])
+        self.assertEqual(json.loads(res.stdout), {"number": 34, "state": "MERGED"})
+
+    def test_gitlab_mr_merge_rebase_and_merge_commit(self):
+        self.config(forge="gitlab")
+        for _ in range(2):
+            self.respond(stdout="")
+            self.respond(stdout=json.dumps(self.gitlab_mr(state="merged")))
+        first = self.run_forge("mr", "merge", "34", "--method", "rebase")
+        second = self.run_forge("mr", "merge", "34", "--method", "merge")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.calls(), [
+            ["glab", "mr", "merge", "34", "--rebase", "--auto-merge=false",
+             "--yes"],
+            ["glab", "mr", "view", "34", "--output", "json"],
+            ["glab", "mr", "merge", "34", "--auto-merge=false", "--yes"],
+            ["glab", "mr", "view", "34", "--output", "json"],
+        ])
+
+    def test_gitlab_mr_comment_is_never_resolvable(self):
+        self.config(forge="gitlab")
+        self.respond()
+        res = self.run_forge("mr", "comment", "34", "--body", "hi")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(),
+                         [["glab", "mr", "note", "create", "34", "--message",
+                           "hi", "--resolvable=false"]])
+
+    def test_gitlab_mr_ready_and_close(self):
+        self.config(forge="gitlab")
+        self.respond()
+        self.respond()
+        first = self.run_forge("mr", "ready", "34")
+        second = self.run_forge("mr", "close", "34")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.calls(), [
+            ["glab", "mr", "update", "34", "--ready", "--yes"],
+            ["glab", "mr", "close", "34"],
+        ])
+
+    def test_gitlab_issue_comment_and_label(self):
+        self.config(forge="gitlab")
+        self.respond()
+        self.respond()
+        first = self.run_forge("issue", "comment", "12", "--body", "hi")
+        second = self.run_forge("issue", "label", "12", "--add", "a,b",
+                                "--remove", "c")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.calls(), [
+            ["glab", "issue", "note", "12", "--message", "hi"],
+            ["glab", "issue", "update", "12", "--label", "a", "--label", "b",
+             "--unlabel", "c"],
+        ])
+
+    def test_gitlab_label_create_is_idempotent(self):
+        self.config(forge="gitlab")
+        self.respond(stdout=json.dumps([{"name": "factory"}]))
+        first = self.run_forge("label", "create", "--name", "factory",
+                               "--color", "1D76DB", "--description", "D")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.respond(stdout=json.dumps([]))
+        self.respond()
+        second = self.run_forge("label", "create", "--name", "factory",
+                                "--color", "1D76DB", "--description", "D")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.calls(), [
+            ["glab", "label", "list", "--output", "json", "-P", "100"],
+            ["glab", "label", "list", "--output", "json", "-P", "100"],
+            ["glab", "label", "create", "--name", "factory", "--color",
+             "1D76DB", "--description", "D"],
+        ])
+
+    def test_gitlab_label_list_scopes_the_existence_check_to_the_repo(self):
+        self.config(forge="gitlab")
+        self.respond(stdout=json.dumps([]))
+        self.respond()
+        res = self.run_forge("label", "create", "--name", "factory",
+                             "--color", "1D76DB", "--description", "D",
+                             "--repo", "owner/repo")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [
+            ["glab", "label", "list", "--output", "json", "-P", "100",
+             "--repo", "owner/repo"],
+            ["glab", "label", "create", "--name", "factory", "--color",
+             "1D76DB", "--description", "D", "--repo", "owner/repo"],
+        ])
+
+    def test_gitlab_issue_create_reads_web_url(self):
+        self.config(forge="gitlab")
+        self.respond(stdout=json.dumps(
+            {"iid": 12, "web_url": "https://gitlab.example.com/g/p/-/issues/12"}))
+        res = self.run_forge("issue", "create", "--title", "T", "--body", "B",
+                             "--label", "factory")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(),
+                         [["glab", "api", "projects/:fullpath/issues", "-X",
+                           "POST", "-f", "title=T", "-f", "description=B",
+                           "-f", "labels=factory"]])
+        self.assertEqual(json.loads(res.stdout), {
+            "number": 12,
+            "url": "https://gitlab.example.com/g/p/-/issues/12"})
+
+    def test_label_names_and_objects_normalize_identically(self):
+        for forge in ("github", "gitlab"):
+            for labels in (["a"], [{"name": "a"}]):
+                self.config(forge=forge)
+                if forge == "github":
+                    self.respond(stdout=json.dumps({
+                        "number": 12, "title": "T", "body": "B",
+                        "author": {"login": "alice"}, "state": "OPEN",
+                        "url": "https://github.com/g/p/issues/12",
+                        "labels": labels, "comments": []}))
+                else:
+                    self.respond(stdout=json.dumps(self.gitlab_issue(labels=labels)))
+                    self.respond(stdout="[]")
+                with self.subTest(forge=forge, labels=labels):
+                    res = self.run_forge("issue", "view", "12")
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertEqual(json.loads(res.stdout)["labels"], ["a"])
+
+    def test_gitlab_mr_merge_fails_when_the_mr_stays_open(self):
+        self.config(forge="gitlab")
+        self.respond(stdout="")
+        self.respond(stdout=json.dumps(
+            self.gitlab_mr(detailed_merge_status="ci_must_pass")))
+        res = self.run_forge("mr", "merge", "34")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("OPEN", res.stderr)
+        self.assertIn("ci_must_pass", res.stderr)
+        self.assertEqual(res.stdout, "")
+
     # ---- Setup errors and tracing ------------------------------------------
 
     def test_missing_config_is_a_setup_error(self):
