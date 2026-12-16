@@ -106,15 +106,48 @@ reviewer, and again before an approved PR merges.
 The approver reads the spec, evidence, gate and reviews, then writes `APPROVE` or
 `ESCALATE` to `decision.md`. `APPROVE` means the factory merges the PR with no
 human looking: `job merge` syncs with the base branch, re-runs the gate, pushes,
-readies a draft PR, calls `gh pr merge` with `config.json`'s `merge_method`,
-deletes the merged branch and moves the job to `merged`. A conflict, failed gate
-or failed merge moves the job to `needs-human` with the reason.
+readies a draft PR, calls `factory/bin/forge mr merge` with `config.json`'s
+`merge_method`, deletes the merged branch and moves the job to `merged`. A
+conflict, failed gate or failed merge moves the job to `needs-human` with the
+reason.
 
 `ESCALATE` is for failed acceptance criteria and the approver's explicit
 high-risk list — money/access/identity, deploy/CI/hosting, schema or production
 data changes, dependencies, and product or business decisions. The orchestrator
 readies the PR, posts the decision and labels the issue `factory:needs-human`.
 A person can then give feedback with `job feedback` or merge the PR by hand.
+
+## Forge
+
+`factory/config.json` records the project's forge as `"forge": "github"` or
+`"forge": "gitlab"`; the default is `github`. One project has exactly one forge,
+and every script and agent reaches it through `factory/bin/forge` — nothing in
+the factory calls `gh` or `glab` directly.
+
+`factory/install` detects the forge from the `origin` remote: a host containing
+`gitlab` selects gitlab, one containing `github` selects github, and anything
+else falls back to github with a warning. For a self-hosted GitLab whose
+hostname does not say so, re-run the installer with `--forge gitlab`.
+Authentication stays with the CLI: `gh auth login` for GitHub, `glab auth login`
+for GitLab (`glab auth login --hostname gitlab.example.com` for a self-hosted
+instance).
+
+Two GitLab quirks are handled inside `factory/bin/forge`:
+
+- `glab mr note create` defaults to resolvable comments, which would block the
+  merge on projects requiring threads resolved, so `forge` always passes
+  `--resolvable=false`. The subcommand is marked experimental upstream.
+- `glab mr merge` is always called with `--auto-merge=false` so nothing queues,
+  and `forge` re-reads the MR afterwards, failing unless its state is already
+  `merged`.
+
+Labels live on the forge, so re-run `factory/labels` after changing it.
+Existing installations without the `forge` key keep working as GitHub. To move
+a project to GitLab, set `"forge": "gitlab"` in `factory/config.json`, run
+`glab auth login` and re-run `factory/labels`. Warning: `factory/install --force`
+replaces `factory/config.json`, so customised `merge_method`, `labels` or
+`concurrency` edits are lost, and a plain re-install is refused while the
+factory is already installed; reserve `--force` for refreshing harness files.
 
 ## Install and labels
 

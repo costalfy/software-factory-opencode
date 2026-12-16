@@ -36,16 +36,27 @@ gate ─FAIL────────────┤  static checks run before an
         ▼ PASS        │
 reviewers ─CHANGES────┘  code, + ux/ui for UI changes, + security
         ▼ all PASS
-approver ── APPROVE → sync, re-run gate, gh pr merge
+approver ── APPROVE → sync, re-run gate, factory/bin/forge mr merge
          └─ ESCALATE → PR ready for a human, issue labeled needs-human
 ```
 
 `APPROVE` runs `factory/bin/job merge`: it syncs with the base branch, re-runs
-the gate, pushes, calls `gh pr merge`, and cleans up the branch. `ESCALATE` is
-reserved for the approver's enumerated conditions — failed criteria or changes
-in money/access/identity, deploy/CI/hosting, schemas/production data/dependencies,
-or product/business decisions. The load-bearing rule: **no reviewer runs on a
-failing build, and only the approver's `APPROVE` triggers a merge.**
+the gate, pushes, calls `factory/bin/forge mr merge`, and cleans up the branch.
+`ESCALATE` is reserved for the approver's enumerated conditions — failed criteria
+or changes in money/access/identity, deploy/CI/hosting, schemas/production
+data/dependencies, or product/business decisions. The load-bearing rule: **no
+reviewer runs on a failing build, and only the approver's `APPROVE` triggers a
+merge.**
+
+## GitHub or GitLab
+
+A project has exactly one forge, recorded as `"forge": "github"` or
+`"forge": "gitlab"` in `factory/config.json`. `factory/install` detects it from
+the `origin` remote (github.com, gitlab.com) and accepts `--forge github|gitlab`
+for a self-hosted GitLab whose hostname does not say so. Authentication stays with the CLI:
+`gh auth login` or `glab auth login` (`glab auth login --hostname gitlab.example.com`).
+Every factory script and agent talks to the forge through `factory/bin/forge`;
+none of them calls `gh` or `glab` directly.
 
 ## What is in this repository
 
