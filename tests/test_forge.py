@@ -1,0 +1,347 @@
+"""Tests for factory/bin/forge, the only forge-aware script."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from support import REPO
+
+FORGE = REPO / "factory" / "bin" / "forge"
+
+FAKE = '''#!/usr/bin/env python3
+"""Fake gh/glab/git: append the argv as JSON, replay <n>.out/.err/.status."""
+import json, os, pathlib, sys
+
+log = pathlib.Path(os.environ["FAKE_LOG"])
+with log.open("a") as f:
+    f.write(json.dumps([pathlib.Path(sys.argv[0]).name, *sys.argv[1:]]) + "\\n")
+n = len(log.read_text().splitlines())
+responses = pathlib.Path(os.environ["FAKE_DIR"])
+out = responses / f"{n}.out"
+if out.exists():
+    sys.stdout.write(out.read_text())
+err = responses / f"{n}.err"
+if err.exists():
+    sys.stderr.write(err.read_text())
+status = responses / f"{n}.status"
+sys.exit(int(status.read_text()) if status.exists() else 0)
+'''
+
+CONFIG = {"merge_method": "squash", "base_branch": "main"}
+
+MR_FIELDS = "number,title,body,author,state,isDraft,url,labels"
+
+
+class ForgeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.root = base / "project"
+        (self.root / "factory" / "bin").mkdir(parents=True)
+        self.script = self.root / "factory" / "bin" / "forge"
+        shutil.copy2(FORGE, self.script)
+        self.fakebin = base / "fakebin"
+        self.fakebin.mkdir()
+        for name in ("gh", "glab", "git"):
+            fake = self.fakebin / name
+            fake.write_text(FAKE)
+            fake.chmod(0o755)
+        self.responses = base / "responses"
+        self.responses.mkdir()
+        self.log = base / "calls.log"
+        self.log.write_text("")
+        self.pending = 0
+
+    def config(self, **overrides):
+        payload = {"forge": "github", **CONFIG, **overrides}
+        (self.root / "factory" / "config.json").write_text(json.dumps(payload))
+
+    def respond(self, stdout="", status=0, stderr=""):
+        self.pending += 1
+        (self.responses / f"{self.pending}.out").write_text(stdout)
+        (self.responses / f"{self.pending}.err").write_text(stderr)
+        (self.responses / f"{self.pending}.status").write_text(str(status))
+
+    def run_forge(self, *args, env=None):
+        environ = {**os.environ,
+                   "PATH": os.pathsep.join([str(self.fakebin), os.environ["PATH"]]),
+                   "FAKE_LOG": str(self.log), "FAKE_DIR": str(self.responses)}
+        environ.update(env or {})
+        return subprocess.run([sys.executable, str(self.script), *args],
+                              capture_output=True, text=True, env=environ)
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    # ---- GitHub translation table (spec section 6) -------------------------
+
+    def test_github_issue_view_normalizes_the_payload(self):
+        self.config()
+        self.respond(stdout=json.dumps({
+            "number": 12,
+            "title": "Add a subtract function",
+            "body": "Please add it.",
+            "author": {"login": "alice"},
+            "state": "OPEN",
+            "url": "https://github.com/example/project/issues/12",
+            "labels": [{"name": "factory"}],
+            "comments": [{"author": {"login": "bob"}, "body": "hi",
+                          "createdAt": "2026-12-16T10:00:00Z"}],
+        }))
+        res = self.run_forge("issue", "view", "12")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(),
+                         [["gh", "issue", "view", "12", "--json",
+                           "number,title,body,author,state,url,labels,comments"]])
+        self.assertEqual(json.loads(res.stdout), {
+            "number": 12,
+            "title": "Add a subtract function",
+            "body": "Please add it.",
+            "author": "alice",
+            "state": "OPEN",
+            "url": "https://github.com/example/project/issues/12",
+            "labels": ["factory"],
+            "comments": [{"author": "bob", "body": "hi",
+                          "createdAt": "2026-12-16T10:00:00Z"}],
+        })
+
+    def test_github_issue_view_tolerates_missing_comments(self):
+        self.config()
+        base = {"number": 12, "title": "T", "body": "B",
+                "author": {"login": "alice"}, "state": "OPEN",
+                "url": "https://github.com/example/project/issues/12",
+                "labels": []}
+        self.respond(stdout=json.dumps({**base, "comments": []}))
+        self.respond(stdout=json.dumps(base))
+        first = self.run_forge("issue", "view", "12")
+        second = self.run_forge("issue", "view", "12")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(json.loads(first.stdout)["comments"], [])
+        self.assertEqual(json.loads(second.stdout)["comments"], [])
+
+    def test_github_issue_list_asks_for_the_normalized_fields(self):
+        self.config()
+        self.respond(stdout=json.dumps([{
+            "number": 12, "title": "T", "body": "B",
+            "author": {"login": "alice"}, "state": "OPEN",
+            "url": "https://github.com/example/project/issues/12",
+            "labels": [{"name": "factory"}],
+        }]))
+        res = self.run_forge("issue", "list", "--label", "factory", "--state", "open")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(),
+                         [["gh", "issue", "list", "--label", "factory", "--state", "open",
+                           "--limit", "200", "--json",
+                           "number,title,body,author,state,url,labels"]])
+        self.assertEqual(json.loads(res.stdout), [{
+            "number": 12, "title": "T", "body": "B", "author": "alice",
+            "state": "OPEN", "url": "https://github.com/example/project/issues/12",
+            "labels": ["factory"], "comments": [],
+        }])
+
+    def test_github_mr_view_accepts_a_branch_and_maps_is_draft(self):
+        self.config()
+        self.respond(stdout=json.dumps({
+            "number": 34,
+            "title": "Add a subtract function",
+            "body": "Closes #12",
+            "author": {"login": "alice"},
+            "state": "MERGED",
+            "isDraft": True,
+            "url": "https://github.com/example/project/pull/34",
+            "labels": [{"name": "factory"}],
+        }))
+        res = self.run_forge("mr", "view", "factory/001-test")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(),
+                         [["gh", "pr", "view", "factory/001-test", "--json", MR_FIELDS]])
+        self.assertEqual(json.loads(res.stdout), {
+            "number": 34, "title": "Add a subtract function", "body": "Closes #12",
+            "author": "alice", "state": "MERGED",
+            "url": "https://github.com/example/project/pull/34",
+            "labels": ["factory"], "draft": True,
+        })
+
+    def test_github_mr_create_keeps_a_multiline_body_in_one_argument(self):
+        self.config()
+        body = "Closes #12\n\nSummary"
+        self.respond(stdout="https://github.com/example/project/pull/34\n")
+        res = self.run_forge("mr", "create", "--draft", "--title",
+                             "Add a subtract function", "--body", body,
+                             "--label", "factory")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(),
+                         [["gh", "pr", "create", "--draft", "--title",
+                           "Add a subtract function", "--body", body,
+                           "--base", "main", "--label", "factory"]])
+        self.assertEqual(json.loads(res.stdout),
+                         {"number": 34, "url": "https://github.com/example/project/pull/34"})
+
+    def test_github_issue_create_parses_the_printed_url(self):
+        self.config()
+        self.respond(stdout="https://github.com/example/project/issues/12\n")
+        res = self.run_forge("issue", "create", "--title", "T", "--body", "B",
+                             "--label", "factory")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(),
+                         [["gh", "issue", "create", "--title", "T", "--body", "B",
+                           "--label", "factory"]])
+        self.assertEqual(json.loads(res.stdout),
+                         {"number": 12, "url": "https://github.com/example/project/issues/12"})
+
+    def test_github_mr_merge_uses_the_configured_method_and_rereads_the_state(self):
+        self.config()
+        self.respond(stdout="")
+        self.respond(stdout=json.dumps({
+            "number": 34, "title": "T", "body": "B",
+            "author": {"login": "alice"}, "state": "MERGED", "isDraft": False,
+            "url": "https://github.com/example/project/pull/34", "labels": [],
+        }))
+        res = self.run_forge("mr", "merge", "34")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [
+            ["gh", "pr", "merge", "34", "--squash"],
+            ["gh", "pr", "view", "34", "--json", MR_FIELDS],
+        ])
+        self.assertEqual(json.loads(res.stdout), {"number": 34, "state": "MERGED"})
+
+    def test_github_mr_merge_fails_when_the_state_is_not_merged(self):
+        self.config()
+        self.respond(stdout="")
+        self.respond(stdout=json.dumps({
+            "number": 34, "title": "T", "body": "B",
+            "author": {"login": "alice"}, "state": "OPEN", "isDraft": False,
+            "url": "https://github.com/example/project/pull/34", "labels": [],
+        }))
+        res = self.run_forge("mr", "merge", "34")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("OPEN", res.stderr)
+        self.assertEqual(res.stdout, "")
+
+    def test_github_mr_list_state_mapping(self):
+        self.config()
+        rows = [{"number": 34, "url": "https://github.com/example/project/pull/34"}]
+        self.respond(stdout=json.dumps(rows))
+        self.respond(stdout=json.dumps(rows))
+        first = self.run_forge("mr", "list", "--head", "factory/001-test")
+        second = self.run_forge("mr", "list", "--head", "factory/001-test",
+                                "--state", "closed")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.calls(), [
+            ["gh", "pr", "list", "--head", "factory/001-test", "--state", "open",
+             "--json", "number,url"],
+            ["gh", "pr", "list", "--head", "factory/001-test", "--state", "closed",
+             "--json", "number,url"],
+        ])
+        self.assertEqual(json.loads(first.stdout), rows)
+        self.assertEqual(json.loads(second.stdout), rows)
+
+    def test_github_issue_label_repeats_the_flag_per_label(self):
+        self.config()
+        res = self.run_forge("issue", "label", "12", "--add",
+                             "factory,factory:needs-human",
+                             "--remove", "factory:needs-info")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(),
+                         [["gh", "issue", "edit", "12",
+                           "--add-label", "factory",
+                           "--add-label", "factory:needs-human",
+                           "--remove-label", "factory:needs-info"]])
+
+    def test_github_label_create_is_forced(self):
+        self.config()
+        first = self.run_forge("label", "create", "--name", "factory",
+                               "--color", "1D76DB", "--description", "D")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        second = self.run_forge("label", "create", "--name", "factory",
+                                "--color", "1D76DB", "--description", "D",
+                                "--repo", "owner/repo")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.calls(), [
+            ["gh", "label", "create", "factory", "--force", "--color", "1D76DB",
+             "--description", "D"],
+            ["gh", "label", "create", "factory", "--force", "--color", "1D76DB",
+             "--description", "D", "--repo", "owner/repo"],
+        ])
+
+    def test_github_simple_mr_and_issue_commands(self):
+        self.config()
+        for _ in range(4):
+            self.respond()
+        runs = [
+            ("issue", "comment", "12", "--body", "hi"),
+            ("mr", "comment", "34", "--body", "hi"),
+            ("mr", "ready", "34"),
+            ("mr", "close", "34"),
+        ]
+        for args in runs:
+            res = self.run_forge(*args)
+            self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [
+            ["gh", "issue", "comment", "12", "--body", "hi"],
+            ["gh", "pr", "comment", "34", "--body", "hi"],
+            ["gh", "pr", "ready", "34"],
+            ["gh", "pr", "close", "34"],
+        ])
+
+    # ---- Setup errors and tracing ------------------------------------------
+
+    def test_missing_config_is_a_setup_error(self):
+        res = self.run_forge("whoami")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("factory/config.json", res.stderr)
+        self.assertEqual(res.stdout, "")
+
+    def test_invalid_json_is_a_setup_error(self):
+        (self.root / "factory" / "config.json").write_text("{")
+        res = self.run_forge("whoami")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("not valid JSON", res.stderr)
+        self.assertEqual(res.stdout, "")
+
+    def test_unknown_forge_value_is_a_setup_error(self):
+        self.config(forge="bitbucket")
+        res = self.run_forge("whoami")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("bitbucket", res.stderr)
+        self.assertIn("github or gitlab", res.stderr)
+
+    def test_missing_backend_is_a_setup_error(self):
+        self.config(forge="gitlab")
+        (self.fakebin / "glab").unlink()
+        res = self.run_forge(
+            "whoami",
+            env={"PATH": f"{self.fakebin}{os.pathsep}{Path(sys.executable).parent}"})
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("glab", res.stderr)
+
+    def test_backend_failure_propagates_as_exit_1(self):
+        self.config()
+        self.respond(status=1, stderr="boom\nsecond line\n")
+        res = self.run_forge("whoami")
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(res.stderr, "forge: boom\n")
+        self.assertEqual(res.stdout, "")
+
+    def test_debug_traces_the_delegated_command(self):
+        self.config()
+        self.respond(stdout="alice\n")
+        traced = self.run_forge("whoami", env={"FACTORY_DEBUG": "1"})
+        self.assertEqual(traced.returncode, 0, traced.stderr)
+        self.assertIn("forge: gh api user --jq .login", traced.stderr)
+        self.respond(stdout="alice\n")
+        quiet = self.run_forge("whoami")
+        self.assertEqual(quiet.returncode, 0, quiet.stderr)
+        self.assertEqual(quiet.stderr, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

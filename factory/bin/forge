@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""Talk to the project's forge through one neutral vocabulary.
+
+Usage:
+  forge whoami                                the authenticated user's login
+  forge issue view <n>                       one issue as normalized JSON
+  forge issue list [--label L] [--state S]  issues as a JSON array
+  forge issue comment <n> --body TEXT       comment on an issue
+  forge issue create --title T --body B [--label L]...  new issue: {"number","url"}
+  forge issue label <n> [--add L[,L]] [--remove L[,L]]
+  forge mr view <n|branch>                  one merge request as normalized JSON
+  forge mr list [--head B] [--state S]     merge requests: [{"number","url"}, ...]
+  forge mr create [--draft] --title T --body B [--base B] [--label L]...
+  forge mr ready <n>
+  forge mr comment <n> --body TEXT
+  forge mr merge <n> [--method squash|merge|rebase]
+  forge mr close <n>
+  forge label create --name N --color C --description D [--repo R]
+
+The forge comes from factory/config.json ("forge": "github" or "gitlab",
+default github); both backends normalize to one schema. Exit codes: 0
+success, 1 the backend failed, 2 setup or usage error. FACTORY_DEBUG=1
+echoes the delegated command on stderr.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+FACTORY = Path(__file__).resolve().parent.parent
+SUBCOMMANDS = frozenset({
+    ("whoami",),
+    ("issue", "view"), ("issue", "list"), ("issue", "comment"),
+    ("issue", "create"), ("issue", "label"),
+    ("mr", "view"), ("mr", "list"), ("mr", "create"), ("mr", "ready"),
+    ("mr", "comment"), ("mr", "merge"), ("mr", "close"),
+    ("label", "create"),
+})
+FORGES = ("github", "gitlab")
+DEBUG = bool(os.environ.get("FACTORY_DEBUG"))
+
+ISSUE_FIELDS = "number,title,body,author,state,url,labels"
+ISSUE_VIEW_FIELDS = "number,title,body,author,state,url,labels,comments"
+MR_FIELDS = "number,title,body,author,state,isDraft,url,labels"
+
+_config = None
+
+
+def fail(msg, code=1):
+    print(f"forge: {msg}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def config():
+    """factory/config.json, read once per process and cached."""
+    global _config
+    if _config is None:
+        path = FACTORY / "config.json"
+        try:
+            text = path.read_text()
+        except OSError as e:
+            fail(f"cannot read {path}: {e.strerror}", 2)
+        try:
+            _config = json.loads(text)
+        except ValueError as e:
+            fail(f"{path} is not valid JSON: {e}", 2)
+    return _config
+
+
+def forge_name():
+    value = config().get("forge", "github")
+    if value not in FORGES:
+        fail(f'unknown forge "{value}" in factory/config.json (expected github or gitlab)', 2)
+    return value
+
+
+def first_line(text):
+    """The first non-empty line of text, stripped; "" when there is none."""
+    for line in text.splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def delegate(*args):
+    """Run the forge CLI; its stdout is the result, its failure is ours."""
+    if DEBUG:
+        print(f"forge: {' '.join(args)}", file=sys.stderr)
+    try:
+        res = subprocess.run(list(args), capture_output=True, text=True)
+    except FileNotFoundError:
+        fail(f"{args[0]} is not installed; see factory/README.md", 2)
+    if res.returncode:
+        fail(first_line(res.stderr or res.stdout) or f"{args[0]} failed", 1)
+    return res.stdout
+
+
+def emit(obj):
+    json.dump(obj, sys.stdout)
+    print()
+
+
+def split_labels(values):
+    """Flatten comma-separated label arguments, dropping empties."""
+    labels = []
+    for value in values or []:
+        for label in value.split(","):
+            label = label.strip()
+            if label:
+                labels.append(label)
+    return labels
+
+
+def parse_url(text):
+    """{"number", "url"} from the web URL a create command prints."""
+    url = ""
+    for line in text.splitlines():
+        if line.strip():
+            url = line.strip()
+    tail = url.rstrip("/").rsplit("/", 1)[-1]
+    if not tail.isdigit():
+        fail(f"cannot read a number from the printed URL: {url!r}", 1)
+    return {"number": int(tail), "url": url}
+
+
+def state_of(value):
+    return {"OPENED": "OPEN"}.get(str(value).upper(), str(value).upper())
+
+
+def normalize_issue(raw):
+    """The one schema both forges normalize into; GitHub spellings at this stage."""
+    return {
+        "number": int(raw["number"]),
+        "title": raw.get("title", ""),
+        "body": raw.get("body") or "",
+        "author": (raw.get("author") or {}).get("login", ""),
+        "state": state_of(raw.get("state", "")),
+        "url": raw.get("url", ""),
+        "labels": [label["name"] for label in raw.get("labels") or []],
+        "comments": [
+            {"author": (c.get("author") or {}).get("login", ""),
+             "body": c.get("body") or "",
+             "createdAt": c.get("createdAt", "")}
+            for c in raw.get("comments") or []
+        ],
+    }
+
+
+def normalize_mr(raw):
+    """The normalized schema plus draft, which only merge requests carry."""
+    return {
+        "number": int(raw["number"]),
+        "title": raw.get("title", ""),
+        "body": raw.get("body") or "",
+        "author": (raw.get("author") or {}).get("login", ""),
+        "state": state_of(raw.get("state", "")),
+        "url": raw.get("url", ""),
+        "labels": [label["name"] for label in raw.get("labels") or []],
+        "draft": bool(raw.get("isDraft")),
+    }
+
+
+def fetch_issue(number):
+    return json.loads(delegate("gh", "issue", "view", str(number),
+                               "--json", ISSUE_VIEW_FIELDS))
+
+
+def fetch_mr(ref):
+    return json.loads(delegate("gh", "pr", "view", str(ref), "--json", MR_FIELDS))
+
+
+def github_only():
+    """GitLab projects get a clear refusal, never a silent fall back to gh."""
+    if forge_name() == "gitlab":
+        fail("factory/config.json declares forge gitlab, "
+             "but the gitlab backend is not implemented yet")
+
+
+# ---- Commands ----------------------------------------------------------------
+
+
+def cmd_whoami():
+    if forge_name() == "gitlab":
+        print(delegate("glab", "api", "user", "--jq", ".username").strip())
+        return
+    print(delegate("gh", "api", "user", "--jq", ".login").strip())
+
+
+def cmd_issue_view(number):
+    github_only()
+    emit(normalize_issue(fetch_issue(number)))
+
+
+def cmd_issue_list(label, state):
+    github_only()
+    args = ["gh", "issue", "list"]
+    if label:
+        args += ["--label", label]
+    args += ["--state", state, "--limit", "200", "--json", ISSUE_FIELDS]
+    emit([normalize_issue(row) for row in json.loads(delegate(*args))])
+
+
+def cmd_issue_comment(number, body):
+    github_only()
+    delegate("gh", "issue", "comment", str(number), "--body", body)
+
+
+def cmd_issue_create(title, body, labels):
+    github_only()
+    args = ["gh", "issue", "create", "--title", title, "--body", body]
+    for label in split_labels(labels):
+        args += ["--label", label]
+    emit(parse_url(delegate(*args)))
+
+
+def cmd_issue_label(number, add, remove):
+    github_only()
+    if not add and not remove:
+        fail("issue label needs --add or --remove", 2)
+    args = ["gh", "issue", "edit", str(number)]
+    for label in split_labels([add] if add else []):
+        args += ["--add-label", label]
+    for label in split_labels([remove] if remove else []):
+        args += ["--remove-label", label]
+    delegate(*args)
+
+
+def cmd_mr_view(ref):
+    github_only()
+    emit(normalize_mr(fetch_mr(ref)))
+
+
+def cmd_mr_list(head, state):
+    github_only()
+    args = ["gh", "pr", "list"]
+    if head:
+        args += ["--head", head]
+    args += ["--state", state, "--json", "number,url"]
+    emit(json.loads(delegate(*args)))
+
+
+def cmd_mr_create(draft, title, body, base, labels):
+    github_only()
+    args = ["gh", "pr", "create"]
+    if draft:
+        args += ["--draft"]
+    args += ["--title", title, "--body", body, "--base", base]
+    for label in split_labels(labels):
+        args += ["--label", label]
+    emit(parse_url(delegate(*args)))
+
+
+def cmd_mr_ready(number):
+    github_only()
+    delegate("gh", "pr", "ready", str(number))
+
+
+def cmd_mr_comment(number, body):
+    github_only()
+    delegate("gh", "pr", "comment", str(number), "--body", body)
+
+
+def merge(number, method):
+    """The backend-specific half of mr merge."""
+    github_only()
+    delegate("gh", "pr", "merge", str(number), f"--{method}")
+
+
+def cmd_mr_merge(number, method):
+    merge(number, method)                 # backend specific
+    raw = fetch_mr(number)
+    state = normalize_mr(raw)["state"]
+    if state != "MERGED":
+        hint = raw.get("detailed_merge_status") or raw.get("merge_status")
+        fail(f"MR #{number} is still {state} after the merge"
+             + (f" ({hint})" if hint else ""))
+    emit({"number": int(number), "state": state})
+
+
+def cmd_mr_close(number):
+    github_only()
+    delegate("gh", "pr", "close", str(number))
+
+
+def cmd_label_create(name, color, description, repo):
+    github_only()
+    args = ["gh", "label", "create", name, "--force", "--color", color,
+            "--description", description]
+    if repo:
+        args += ["--repo", repo]
+    delegate(*args)
+
+
+# ---- Entry point --------------------------------------------------------------
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(
+        prog="forge",
+        description="Talk to the project's forge through one neutral vocabulary.")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    sub.add_parser("whoami", help="print the login of the authenticated user")
+
+    issue = sub.add_parser("issue", help="issue commands")
+    issue_sub = issue.add_subparsers(dest="subcommand", required=True,
+                                     metavar="SUBCOMMAND")
+    p = issue_sub.add_parser("view", help="print one issue as normalized JSON")
+    p.add_argument("number")
+    p = issue_sub.add_parser("list", help="print issues as a JSON array")
+    p.add_argument("--label", help="only issues carrying this label")
+    p.add_argument("--state", default="open", choices=["open", "closed", "all"])
+    p = issue_sub.add_parser("comment", help="comment on an issue")
+    p.add_argument("number")
+    p.add_argument("--body", required=True)
+    p = issue_sub.add_parser("create",
+                             help='create an issue; print {"number", "url"}')
+    p.add_argument("--title", required=True)
+    p.add_argument("--body", required=True)
+    p.add_argument("--label", action="append",
+                   help="repeatable; comma-separated lists are split")
+    p = issue_sub.add_parser("label", help="add or remove labels on an issue")
+    p.add_argument("number")
+    p.add_argument("--add", help="comma-separated labels to add")
+    p.add_argument("--remove", help="comma-separated labels to remove")
+
+    mr = sub.add_parser("mr", help="merge request commands")
+    mr_sub = mr.add_subparsers(dest="subcommand", required=True,
+                               metavar="SUBCOMMAND")
+    p = mr_sub.add_parser("view", help="print one merge request as normalized JSON")
+    p.add_argument("ref", metavar="N_OR_BRANCH")
+    p = mr_sub.add_parser("list", help="print merge requests as a JSON array")
+    p.add_argument("--head", help="only merge requests from this branch")
+    p.add_argument("--state", default="open",
+                   choices=["open", "closed", "merged", "all"])
+    p = mr_sub.add_parser("create",
+                          help="create from the current branch; print {\"number\", \"url\"}")
+    p.add_argument("--draft", action="store_true")
+    p.add_argument("--title", required=True)
+    p.add_argument("--body", required=True)
+    p.add_argument("--base", default=config().get("base_branch", "main"))
+    p.add_argument("--label", action="append")
+    p = mr_sub.add_parser("ready", help="mark a draft merge request ready")
+    p.add_argument("number")
+    p = mr_sub.add_parser("comment", help="comment on a merge request")
+    p.add_argument("number")
+    p.add_argument("--body", required=True)
+    p = mr_sub.add_parser("merge", help="merge a merge request, then re-read its state")
+    p.add_argument("number")
+    p.add_argument("--method", default=config().get("merge_method", "squash"),
+                   choices=["squash", "merge", "rebase"])
+    p = mr_sub.add_parser("close", help="close a merge request")
+    p.add_argument("number")
+
+    label = sub.add_parser("label", help="label commands")
+    label_sub = label.add_subparsers(dest="subcommand", required=True,
+                                     metavar="SUBCOMMAND")
+    p = label_sub.add_parser("create", help="create a label, replacing an existing one")
+    p.add_argument("--name", required=True)
+    p.add_argument("--color", required=True)
+    p.add_argument("--description", required=True)
+    p.add_argument("--repo", help="owner/repo (github only)")
+
+    args = parser.parse_args(argv)
+    if args.command == "whoami":
+        cmd_whoami()
+    elif args.command == "issue":
+        if args.subcommand == "view":
+            cmd_issue_view(args.number)
+        elif args.subcommand == "list":
+            cmd_issue_list(args.label, args.state)
+        elif args.subcommand == "comment":
+            cmd_issue_comment(args.number, args.body)
+        elif args.subcommand == "create":
+            cmd_issue_create(args.title, args.body, args.label)
+        elif args.subcommand == "label":
+            cmd_issue_label(args.number, args.add, args.remove)
+    elif args.command == "mr":
+        if args.subcommand == "view":
+            cmd_mr_view(args.ref)
+        elif args.subcommand == "list":
+            cmd_mr_list(args.head, args.state)
+        elif args.subcommand == "create":
+            cmd_mr_create(args.draft, args.title, args.body, args.base, args.label)
+        elif args.subcommand == "ready":
+            cmd_mr_ready(args.number)
+        elif args.subcommand == "comment":
+            cmd_mr_comment(args.number, args.body)
+        elif args.subcommand == "merge":
+            cmd_mr_merge(args.number, args.method)
+        elif args.subcommand == "close":
+            cmd_mr_close(args.number)
+    elif args.command == "label":
+        cmd_label_create(args.name, args.color, args.description, args.repo)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
