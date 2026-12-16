@@ -610,6 +610,21 @@ class ForgeTests(unittest.TestCase):
         self.assertIn("bitbucket", res.stderr)
         self.assertIn("github or gitlab", res.stderr)
 
+    def test_invalid_merge_method_is_a_setup_error_on_both_forges(self):
+        # argparse does not validate the config-derived --method default, so
+        # forge itself must reject an unknown merge_method before any backend
+        # call: exit 2, never GitHub's exit 1 and never a GitLab silent fallback.
+        for forge in ("github", "gitlab"):
+            self.config(forge=forge, merge_method="reorg")
+            with self.subTest(forge=forge):
+                res = self.run_forge("mr", "merge", "34")
+                self.assertEqual(res.returncode, 2)
+                self.assertTrue(res.stderr.startswith("forge: "))
+                self.assertIn("reorg", res.stderr)
+                self.assertIn("squash", res.stderr)
+                self.assertEqual(res.stdout, "")
+        self.assertEqual(self.calls(), [])
+
     def test_missing_backend_is_a_setup_error(self):
         self.config(forge="gitlab")
         (self.fakebin / "glab").unlink()

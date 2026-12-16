@@ -40,6 +40,7 @@ SUBCOMMANDS = frozenset({
     ("label", "create"),
 })
 FORGES = ("github", "gitlab")
+MERGE_METHODS = ("squash", "merge", "rebase")
 DEBUG = bool(os.environ.get("FACTORY_DEBUG"))
 
 ISSUE_FIELDS = "number,title,body,author,state,url,labels"
@@ -376,6 +377,12 @@ def merge(number, method):
 
 
 def cmd_mr_merge(number, method):
+    # argparse validates CLI values against choices but not the config-derived
+    # default, so an unknown merge_method in config.json must fail here,
+    # before any backend call: exit 2, never a fallback merge.
+    if method not in MERGE_METHODS:
+        fail(f'unknown merge_method "{method}" in factory/config.json'
+             f" (expected {', '.join(MERGE_METHODS)})", 2)
     merge(number, method)                 # backend specific
     raw = fetch_mr(number)
     state = normalize_mr(raw)["state"]
@@ -472,14 +479,14 @@ def main(argv):
     p = mr_sub.add_parser("merge", help="merge a merge request, then re-read its state")
     p.add_argument("number")
     p.add_argument("--method", default=config().get("merge_method", "squash"),
-                   choices=["squash", "merge", "rebase"])
+                   choices=MERGE_METHODS)
     p = mr_sub.add_parser("close", help="close a merge request")
     p.add_argument("number")
 
     label = sub.add_parser("label", help="label commands")
     label_sub = label.add_subparsers(dest="subcommand", required=True,
                                      metavar="SUBCOMMAND")
-    p = label_sub.add_parser("create", help="create a label, replacing an existing one")
+    p = label_sub.add_parser("create", help="ensure a label exists")
     p.add_argument("--name", required=True)
     p.add_argument("--color", required=True)
     p.add_argument("--description", required=True)

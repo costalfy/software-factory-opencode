@@ -67,14 +67,14 @@ none of them calls `gh` or `glab` directly.
 | `opencode.json` | V2 config: default model, worktree directory, permissions |
 | `.opencode/agents/` | Eight subagents: intake, spec, builder, four review lenses, approver |
 | `.opencode/commands/factory.md` | The single orchestrator prompt for `/factory` |
-| `factory/bin/job` | Job state machine and GitHub side effects; the only writer of `job.json` |
+| `factory/bin/job` | Job state machine and forge side effects; the only writer of `job.json` |
 | `factory/bin/gate` | Runs the main checkout's checks against a job worktree |
 | `factory/bin/route` | Maps risk and surfaces to reviewers and model IDs |
 | `factory/config.json` | Concurrency, rounds, labels, routing and prices |
 | `factory/checks.sh` | Deterministic static gate |
 | `factory/dashboard.html` | Local job dashboard |
 | `factory/install` | Drops the factory into another project |
-| `factory/labels` | Creates the three GitHub labels the factory uses |
+| `factory/labels` | Creates the three labels the factory uses on the project's forge |
 | `factory/README.md` | Gate checks, dependencies and usage |
 | `LICENSE`, `NOTICE` | GPLv3 license text and upstream attribution |
 
