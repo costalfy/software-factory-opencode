@@ -130,7 +130,8 @@ class ProjectConfigTests(unittest.TestCase):
     def test_job_state_machine_has_no_handoff_command(self):
         job = (REPO / "factory" / "bin" / "job").read_text()
         self.assertIn("def cmd_merge(job):", job)
-        self.assertIn('"pr", "merge", str(job["pr"]), f"--{CONFIG[\'merge_method\']}"', job)
+        self.assertIn('forge("mr", "merge", str(job["pr"]))', job)
+        self.assertNotIn("isDraft", job)
         self.assertNotIn("cmd_handoff", job)
         self.assertNotIn("job handoff", job)
         self.assertNotIn("alias for handoff", job)

@@ -1,5 +1,7 @@
 """Tests for the deterministic OpenCode factory spine."""
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -138,7 +140,7 @@ class StateSpineTests(unittest.TestCase):
         calls = []
         transitions = []
         originals = {name: getattr(job_mod, name) for name in (
-            "sync", "save", "advance", "git", "run", "pr_state", "gh", "gh_json"
+            "sync", "save", "advance", "git", "run", "pr_state", "forge", "forge_json"
         )}
         original_subprocess_run = job_mod.subprocess.run
 
@@ -153,8 +155,8 @@ class StateSpineTests(unittest.TestCase):
         job_mod.git = lambda j, *args, check=True: Result()
         job_mod.run = lambda args, **kwargs: calls.append(("run", args)) or Result()
         job_mod.pr_state = lambda j: "OPEN"
-        job_mod.gh = lambda *args: calls.append(("gh", args)) or ""
-        job_mod.gh_json = lambda *args: {"isDraft": True}
+        job_mod.forge = lambda *args: calls.append(("forge", args)) or ""
+        job_mod.forge_json = lambda *args: {"draft": True}
         job_mod.subprocess.run = lambda *args, **kwargs: Result()
         try:
             job_mod.cmd_merge(job)
@@ -164,8 +166,8 @@ class StateSpineTests(unittest.TestCase):
             job_mod.subprocess.run = original_subprocess_run
 
         self.assertEqual(transitions[-1], "merged")
-        self.assertIn(("gh", ("pr", "ready", "34")), calls)
-        self.assertIn(("gh", ("pr", "merge", "34", "--squash")), calls)
+        self.assertIn(("forge", ("mr", "ready", "34")), calls)
+        self.assertIn(("forge", ("mr", "merge", "34")), calls)
         self.assertTrue(any(call[0] == "run" and "--delete" in call[1] for call in calls))
 
     def test_merge_escalates_when_sync_conflicts(self):
@@ -175,7 +177,7 @@ class StateSpineTests(unittest.TestCase):
         calls = []
         transitions = []
         originals = {name: getattr(job_mod, name) for name in (
-            "sync", "save", "advance", "git", "run", "pr_state", "gh", "gh_json", "escalate"
+            "sync", "save", "advance", "git", "run", "pr_state", "forge", "forge_json", "escalate"
         )}
         original_subprocess_run = job_mod.subprocess.run
 
@@ -196,8 +198,8 @@ class StateSpineTests(unittest.TestCase):
         job_mod.git = fake_git
         job_mod.run = lambda args, **kwargs: Result()
         job_mod.pr_state = lambda j: "OPEN"
-        job_mod.gh = lambda *args: calls.append(("gh", args)) or ""
-        job_mod.gh_json = lambda *args: {"isDraft": False}
+        job_mod.forge = lambda *args: calls.append(("forge", args)) or ""
+        job_mod.forge_json = lambda *args: {"draft": False}
         job_mod.escalate = lambda j, why: calls.append(("escalate", why.splitlines()[0]))
         job_mod.subprocess.run = lambda *args, **kwargs: Result()
         try:
@@ -209,7 +211,83 @@ class StateSpineTests(unittest.TestCase):
 
         self.assertEqual(transitions[-1], "needs-human")
         self.assertTrue(any(call[0] == "escalate" for call in calls))
-        self.assertFalse(any(call[0] == "gh" and "merge" in call[1] for call in calls))
+        self.assertFalse(any(call[0] == "forge" and "merge" in call[1] for call in calls))
+
+    def test_merge_escalates_when_forge_merge_fails(self):
+        job_mod = load_script("job")
+        configure(job_mod, self.root)
+        job = make_job(self.root, stage="merging", round=1)
+        calls = []
+        transitions = []
+        originals = {name: getattr(job_mod, name) for name in (
+            "sync", "save", "advance", "git", "run", "pr_state", "forge", "forge_json", "escalate"
+        )}
+        original_subprocess_run = job_mod.subprocess.run
+
+        class Result:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        def fake_forge(*args):
+            calls.append(("forge", args))
+            if args[:2] == ("mr", "merge"):
+                raise job_mod.Refused("`forge mr merge 34` failed: boom")
+            return ""
+
+        job_mod.sync = lambda j: j
+        job_mod.save = lambda j: calls.append(("save", j["stage"]))
+        job_mod.advance = lambda j, stage: (transitions.append(stage), j)[1]
+        job_mod.git = lambda j, *args, check=True: Result()
+        job_mod.run = lambda args, **kwargs: calls.append(("run", args)) or Result()
+        job_mod.pr_state = lambda j: "OPEN"
+        job_mod.forge = fake_forge
+        job_mod.forge_json = lambda *args: {"draft": False}
+        job_mod.escalate = lambda j, why: calls.append(("escalate", why))
+        job_mod.subprocess.run = lambda *args, **kwargs: Result()
+        try:
+            job_mod.cmd_merge(job)
+        finally:
+            for name, value in originals.items():
+                setattr(job_mod, name, value)
+            job_mod.subprocess.run = original_subprocess_run
+
+        self.assertEqual(transitions[-1], "needs-human")
+        escalated = [why for name, why in calls if name == "escalate"]
+        self.assertEqual(len(escalated), 1)
+        self.assertIn("The merge failed", escalated[0])
+        self.assertIn("boom", escalated[0])
+
+    def test_create_reads_the_normalized_issue_contract(self):
+        job_mod = load_script("job")
+        configure(job_mod, self.root)
+        issue = {"number": 12, "title": "Add a subtract function", "body": "b", "author": "alice",
+                 "state": "OPEN", "url": "https://gitlab.example.com/g/p/-/issues/12",
+                 "labels": ["factory"], "comments": []}
+        job_mod.fetch_issue = lambda number: issue
+        job_mod.operator = lambda: "alice"
+        job_mod.require_slot = lambda job: None
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            job_mod.cmd_create("12")
+        self.assertEqual(out.getvalue().strip(), "001-add-a-subtract-function")
+        text = (self.root / "factory" / "jobs" / "001-add-a-subtract-function"
+                / "issue.md").read_text()
+        self.assertIn("Opened by @alice.", text)
+        self.assertIn("https://gitlab.example.com/g/p/-/issues/12", text)
+
+    def test_create_rejects_an_unlabelled_issue(self):
+        job_mod = load_script("job")
+        configure(job_mod, self.root)
+        issue = {"number": 12, "title": "Add a subtract function", "body": "b", "author": "alice",
+                 "state": "OPEN", "url": "https://gitlab.example.com/g/p/-/issues/12",
+                 "labels": [], "comments": []}
+        job_mod.fetch_issue = lambda number: issue
+        job_mod.operator = lambda: "alice"
+        job_mod.require_slot = lambda job: None
+        with self.assertRaises(SystemExit):
+            job_mod.cmd_create("12")
+        self.assertFalse((self.root / "factory" / "jobs" / "001-add-a-subtract-function").exists())
 
     def test_gate_has_no_claude_hook_mode(self):
         gate = load_script("gate")
@@ -274,6 +352,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config["surface_reviewers"], EXPECTED_CONFIG["surface_reviewers"])
         self.assertEqual(config["concurrency"], 1)
         self.assertEqual(config["base_branch"], "main")
+        self.assertEqual(config["forge"], "github")
         self.assertIn("claude-fable-5-2", config["prices_usd_per_mtok"])
 
     def test_no_claude_code_paths_remain_in_binaries(self):

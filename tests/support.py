@@ -12,6 +12,7 @@ REPO = Path(__file__).resolve().parents[1]
 BIN = REPO / "factory" / "bin"
 
 EXPECTED_CONFIG = {
+    "forge": "github",
     "concurrency": 1,
     "max_rounds": 3,
     "base_branch": "main",
