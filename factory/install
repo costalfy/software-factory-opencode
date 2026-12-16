@@ -2,7 +2,7 @@
 """Drop the OpenCode factory into another project checkout.
 
 Usage:
-  factory/install [--force] <project-directory>
+  factory/install [--force] [--forge github|gitlab] <project-directory>
 
 Copies the harness-neutral factory (scripts, gate, config, dashboard) and the
 OpenCode-specific agents and command. Runtime state (factory/jobs, .worktrees)
@@ -14,6 +14,7 @@ Use --force to replace a previously installed factory's own files.
 """
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,8 @@ MARKERS = [
     ".opencode/commands/factory.md",
 ]
 RUNTIME_IGNORES = ["/factory/jobs/", "/.worktrees/"]
+SCP = re.compile(r"^[^@/]+@([^:/]+)[:/]")
+URL = re.compile(r"^[a-z][a-z0-9+.-]*://(?:[^@/]*@)?([^:/]+)", re.I)
 
 
 def die(msg):
@@ -61,6 +64,52 @@ def is_repository(path):
 
 def already_installed(target):
     return any((target / p).exists() for p in MARKERS)
+
+
+def parse_args(argv):
+    force, forge, args, queue = False, None, [], list(argv)
+    while queue:
+        arg = queue.pop(0)
+        if arg == "--force":
+            force = True
+        elif arg == "--forge":
+            forge = queue.pop(0) if queue else None
+            if forge is None:
+                die("--forge needs a value (github or gitlab)")
+        else:
+            args.append(arg)
+    if forge is not None and forge not in ("github", "gitlab"):
+        die(f"unknown forge {forge!r} (expected github or gitlab)")
+    if len(args) != 1:
+        die(__doc__.strip())
+    return force, forge, args[0]
+
+
+def origin_host(target):
+    res = subprocess.run(["git", "-C", str(target), "remote", "get-url", "origin"],
+                         capture_output=True, text=True)
+    if res.returncode != 0:
+        return None
+    url = res.stdout.strip()
+    match = SCP.match(url) or URL.match(url)
+    return match.group(1) if match else None
+
+
+def detect_forge(host):
+    if not host:
+        return "github", "no origin remote"
+    if "gitlab" in host.lower():
+        return "gitlab", None
+    if "github" in host.lower():
+        return "github", None
+    return "github", f"origin host {host} is not a forge I recognise"
+
+
+def set_forge(target, value):
+    path = target / "factory" / "config.json"
+    payload = json.loads(path.read_text())
+    payload["forge"] = value
+    path.write_text(json.dumps(payload, indent=2) + "\n")
 
 
 def merge_settings(factory, existing):
@@ -97,11 +146,8 @@ def ensure_gitignore(target):
 
 
 def main(argv):
-    force = "--force" in argv
-    args = [a for a in argv if a != "--force"]
-    if len(args) != 1:
-        die(__doc__.strip())
-    target = Path(args[0]).expanduser().resolve()
+    force, forge_flag, path = parse_args(argv)
+    target = Path(path).expanduser().resolve()
     if not target.is_dir():
         die(f"{target} is not a directory")
     if not is_repository(target):
@@ -138,6 +184,16 @@ def main(argv):
         existing = {}
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     settings_path.write_text(json.dumps(merge_settings(factory_settings, existing), indent=2) + "\n")
+
+    value, warning = detect_forge(origin_host(target))
+    if forge_flag:
+        value, warning = forge_flag, None
+    set_forge(target, value)
+    if warning:
+        print(f"install: {warning};", file=sys.stderr)
+        print(f'install: wrote "forge": "{value}" in factory/config.json — edit it to '
+              '"gitlab" for a self-hosted GitLab, or re-run with --forge gitlab',
+              file=sys.stderr)
 
     print(f"installed the OpenCode factory into {target}")
     print("next: factory/labels, then /factory run")

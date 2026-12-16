@@ -39,6 +39,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         for path in (
             "factory/bin/job", "factory/bin/gate", "factory/bin/route",
+            "factory/bin/forge",
             "factory/checks.sh", "factory/config.json", "factory/dashboard.html",
             "factory/labels", "factory/install", ".opencode/commands/factory.md",
             ".opencode/agents/intake.md", ".opencode/agents/approver.md",
@@ -119,6 +120,69 @@ class InstallTests(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("git repository", res.stderr)
 
+    def fresh_target(self, name, origin=None):
+        target = Path(self.tmp.name) / name
+        target.mkdir()
+        run(["git", "init", "-q", str(target)])
+        if origin:
+            run(["git", "-C", str(target), "remote", "add", "origin", origin])
+        return target
+
+    def test_install_writes_the_forge_detected_from_origin(self):
+        cases = [
+            ("git@github.com:example/project.git", "github", None),
+            ("git@gitlab.example.com:group/project.git", "gitlab", None),
+            ("https://gitlab.com/group/project.git", "gitlab", None),
+            ("ssh://git@gitlab.example.com/group/project", "gitlab", None),
+            ("https://git.example.org/group/project", "github", "not a forge I recognise"),
+        ]
+        for index, (url, expected, warning) in enumerate(cases):
+            with self.subTest(url=url):
+                target = self.fresh_target(f"target-{index}", url)
+                res = run([str(INSTALL), str(target)])
+                self.assertEqual(res.returncode, 0, res.stderr)
+                config = json.loads((target / "factory" / "config.json").read_text())
+                self.assertEqual(config["forge"], expected)
+                if warning is None:
+                    self.assertEqual(res.stderr, "")
+                else:
+                    self.assertIn(warning, res.stderr)
+                    self.assertIn("--forge gitlab", res.stderr)
+
+    def test_install_warns_when_there_is_no_origin_remote(self):
+        target = self.fresh_target("no-origin")
+        res = run([str(INSTALL), str(target)])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        config = json.loads((target / "factory" / "config.json").read_text())
+        self.assertEqual(config["forge"], "github")
+        self.assertIn("no origin remote", res.stderr)
+
+    def test_install_forge_flag_overrides_detection(self):
+        target = self.fresh_target("override", "git@github.com:example/project.git")
+        res = run([str(INSTALL), "--forge", "gitlab", str(target)])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        config = json.loads((target / "factory" / "config.json").read_text())
+        self.assertEqual(config["forge"], "gitlab")
+        self.assertEqual(res.stderr, "")
+
+    def test_install_rejects_an_unknown_forge_flag(self):
+        target = self.fresh_target("unknown-forge")
+        res = run([str(INSTALL), "--forge", "bitbucket", str(target)])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("bitbucket", res.stderr)
+
+    def test_install_refuses_to_rewrite_a_live_config(self):
+        target = self.fresh_target("live")
+        first = run([str(INSTALL), str(target)])
+        self.assertEqual(first.returncode, 0, first.stderr)
+        run(["git", "-C", str(target), "remote", "add", "origin",
+             "https://gitlab.com/group/project.git"])
+        again = run([str(INSTALL), str(target)])
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn("already installed", again.stderr)
+        config = json.loads((target / "factory" / "config.json").read_text())
+        self.assertEqual(config["forge"], "github")
+
 
 class LabelTests(unittest.TestCase):
     def test_labels_creates_the_three_configured_labels(self):
@@ -139,7 +203,9 @@ class LabelTests(unittest.TestCase):
         lines = log.read_text().splitlines()
         self.assertEqual(len(lines), 3)
         for name in ("factory", "factory:needs-info", "factory:needs-human"):
-            self.assertTrue(any(line.startswith(f"label create {name} ") for line in lines), name)
+            line = next((l for l in lines if l.startswith(f"label create {name} ")), "")
+            self.assertTrue(line, name)
+            self.assertIn("--force", line)
 
 
 class DocsTests(unittest.TestCase):
