@@ -241,6 +241,14 @@ class DocsTests(unittest.TestCase):
         for phrase in ('"forge"', "factory/bin/forge mr merge", "gitlab.com", "--forge"):
             self.assertIn(phrase, text, phrase)
 
+    def test_readme_documents_branch_protection(self):
+        # The permission denials are client-side; the server-side backstop is
+        # branch protection on the base branch.
+        text = (REPO / "README.md").read_text()
+        for phrase in ("branch protection", "disallow direct pushes",
+                       "required status check"):
+            self.assertIn(phrase, text, phrase)
+
     def test_factory_readme_documents_the_forge_contract(self):
         text = (REPO / "factory/README.md").read_text()
         for phrase in ("glab auth login", "--auto-merge=false", "mr note create",

@@ -80,6 +80,25 @@ class AgentDefinitionsTests(unittest.TestCase):
             for word in banned:
                 self.assertNotIn(word, text, f"{word} found in {path}")
 
+    def test_shell_agents_cannot_merge_or_push_to_the_base_directly(self):
+        # The sanctioned merge is `factory/bin/forge mr merge` behind the gate;
+        # every agent allowed to run a shell must not be able to bypass it with
+        # a raw forge CLI merge, an ungated forge merge, or a push straight
+        # onto the base branch.
+        shell_agents = ("spec-writer", "builder", "reviewer-code",
+                        "reviewer-security", "reviewer-ux", "reviewer-ui",
+                        "approver")
+        for name in shell_agents:
+            rules = permissions(frontmatter((AGENTS / f"{name}.md").read_text()))
+            self.assertEqual(rules.get(("shell", "gh pr merge *")), "deny", name)
+            self.assertEqual(rules.get(("shell", "glab mr merge *")), "deny", name)
+            self.assertEqual(rules.get(("shell", "git push origin HEAD:main")),
+                             "deny", name)
+            self.assertEqual(rules.get(("shell", "factory/bin/forge mr merge *")),
+                             "deny", name)
+            self.assertEqual(rules.get(("shell", "./factory/bin/forge mr merge *")),
+                             "deny", name)
+
 
 class CommandTests(unittest.TestCase):
     def test_factory_command_uses_the_opencode_subagent_contract(self):
@@ -119,9 +138,13 @@ class CommandTests(unittest.TestCase):
         self.assertIn("WAIT FOR ALL", text)
 
     def test_agents_never_call_a_forge_cli_directly(self):
+        # Deny rules in the frontmatter legitimately name the commands they
+        # block; the prompt body is where a direct `gh`/`glab` call is a breach.
         pattern = re.compile(r"\b(?:gh|glab)\s")
         for path in list(AGENTS.glob("*.md")) + [COMMAND]:
-            self.assertIsNone(pattern.search(path.read_text()), path)
+            text = path.read_text()
+            body = text.split("---\n", 2)[2] if text.startswith("---\n") else text
+            self.assertIsNone(pattern.search(body), path)
 
     def test_prompts_only_quote_declared_forge_subcommands(self):
         declared = load_script("forge").SUBCOMMANDS
@@ -140,6 +163,18 @@ class ProjectConfigTests(unittest.TestCase):
         self.assertEqual(config["worktree"]["directory"], ".worktrees")
         self.assertEqual(config["model"], "anthropic/claude-sonnet-5-5")
         self.assertTrue(any(rule["action"] == "subagent" for rule in config["permissions"]))
+
+    def test_opencode_config_denies_direct_merge_and_base_push(self):
+        config = json.loads(CONFIG.read_text())
+        rules = {(rule["action"], rule.get("resource")): rule["effect"]
+                 for rule in config["permissions"]}
+        # The sanctioned merge asks; the raw CLI merge and a push onto the base
+        # branch are denied outright, so only the gate-backed path can merge.
+        self.assertEqual(rules.get(("shell", "factory/bin/forge mr merge *")), "ask")
+        self.assertEqual(rules.get(("shell", "./factory/bin/forge mr merge *")), "ask")
+        self.assertEqual(rules.get(("shell", "gh pr merge *")), "deny")
+        self.assertEqual(rules.get(("shell", "glab mr merge *")), "deny")
+        self.assertEqual(rules.get(("shell", "git push origin HEAD:main")), "deny")
 
     def test_job_state_machine_has_no_handoff_command(self):
         job = (REPO / "factory" / "bin" / "job").read_text()

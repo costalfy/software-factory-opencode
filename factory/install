@@ -40,6 +40,8 @@ MARKERS = [
     ".opencode/commands/factory.md",
 ]
 RUNTIME_IGNORES = ["/factory/jobs/", "/.worktrees/"]
+# Probing the target's git state is local; none may hang forever.
+GIT_TIMEOUT = 60
 SCP = re.compile(r"^[^@/]+@([^:/]+)[:/]")
 URL = re.compile(r"^[a-z][a-z0-9+.-]*://(?:[^@/]*@)?([^:/]+)", re.I)
 
@@ -57,8 +59,11 @@ def load_json(path, label):
 
 
 def is_repository(path):
-    res = subprocess.run(["git", "-C", str(path), "rev-parse", "--git-dir"],
-                         capture_output=True, text=True)
+    try:
+        res = subprocess.run(["git", "-C", str(path), "rev-parse", "--git-dir"],
+                             capture_output=True, text=True, timeout=GIT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        die(f"git against {path} timed out after {GIT_TIMEOUT}s")
     return res.returncode == 0
 
 
@@ -86,8 +91,11 @@ def parse_args(argv):
 
 
 def origin_host(target):
-    res = subprocess.run(["git", "-C", str(target), "remote", "get-url", "origin"],
-                         capture_output=True, text=True)
+    try:
+        res = subprocess.run(["git", "-C", str(target), "remote", "get-url", "origin"],
+                             capture_output=True, text=True, timeout=GIT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        die(f"git against {target} timed out after {GIT_TIMEOUT}s")
     if res.returncode != 0:
         return None
     url = res.stdout.strip()

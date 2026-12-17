@@ -93,6 +93,12 @@ writing the factory settings to `.opencode/opencode.json` instead. Runtime state
 (`factory/jobs/`, `.worktrees/`) is never copied. Use `--force` to replace an
 existing installation. Run `/factory run` in the project to drain its queue.
 
+Then enable **branch protection** on the base branch: require pull requests,
+disallow direct pushes, and make the static gate a required status check. That
+is the server-side backstop for the permission rules — even a misbehaving agent
+can never push to the base branch, and the only way to `main` is a reviewed PR
+the approver merges through `factory/bin/forge mr merge`.
+
 ## Status
 
 - [x] Design and upstream-to-OpenCode porting map (`DESIGN.md`)

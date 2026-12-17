@@ -34,7 +34,13 @@ EXPECTED_CONFIG = {
         },
         "security": {"security": "anthropic/claude-opus-5-5"},
     },
-    "protected_paths": ["factory/checks.sh", "factory/config.json"],
+    "protected_paths": [
+        "factory/bin/*",
+        "factory/checks.sh",
+        "factory/config.json",
+        ".opencode/*",
+        "opencode.json",
+    ],
     "ports": {"base": 5100, "step": 10},
     "prices_usd_per_mtok": {
         "claude-fable-5-2": {

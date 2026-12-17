@@ -42,9 +42,11 @@ SUBCOMMANDS = frozenset({
 FORGES = ("github", "gitlab")
 MERGE_METHODS = ("squash", "merge", "rebase")
 DEBUG = bool(os.environ.get("FACTORY_DEBUG"))
+# A forge CLI call is network-bound; none may hang the factory forever.
+TIMEOUT = 120
 
-ISSUE_FIELDS = "number,title,body,author,state,url,labels"
-ISSUE_VIEW_FIELDS = "number,title,body,author,state,url,labels,comments"
+ISSUE_FIELDS = "number,title,body,author,state,url,labels,updatedAt"
+ISSUE_VIEW_FIELDS = "number,title,body,author,state,url,labels,comments,updatedAt"
 MR_FIELDS = "number,title,body,author,state,isDraft,url,labels"
 
 _config = None
@@ -91,9 +93,11 @@ def delegate(*args):
     if DEBUG:
         print(f"forge: {' '.join(args)}", file=sys.stderr)
     try:
-        res = subprocess.run(list(args), capture_output=True, text=True)
+        res = subprocess.run(list(args), capture_output=True, text=True, timeout=TIMEOUT)
     except FileNotFoundError:
         fail(f"{args[0]} is not installed; see factory/README.md", 2)
+    except subprocess.TimeoutExpired:
+        fail(f"{args[0]} timed out after {TIMEOUT}s", 1)
     if res.returncode:
         fail(first_line(res.stderr or res.stdout) or f"{args[0]} failed", 1)
     return res.stdout
@@ -164,6 +168,7 @@ def normalize_issue(raw):
         "state": state_of(raw.get("state", "")),
         "url": raw.get("url") or raw.get("web_url") or "",
         "labels": label_names(raw.get("labels")),
+        "updatedAt": raw.get("updatedAt") or raw.get("updated_at") or "",
         "comments": [
             {"author": author_of(c),
              "body": c.get("body") or "",
@@ -194,8 +199,10 @@ def fetch_issue(number):
     if forge_name() == "gitlab":
         raw = json.loads(delegate("glab", "issue", "view", str(number),
                                   "--output", "json"))
+        # The notes API defaults to newest-first; job logic assumes the
+        # chronological order it gets from sort=asc.
         notes = parse_pages(delegate("glab", "api",
-                                     f"projects/:fullpath/issues/{number}/notes",
+                                     f"projects/:fullpath/issues/{number}/notes?sort=asc",
                                      "--paginate"))
         raw["comments"] = [note for note in notes
                            if note and not note.get("system")]
@@ -216,10 +223,17 @@ def fetch_mr(ref):
 
 
 def cmd_whoami():
+    # glab only grew --jq in some versions (and gh's --jq is a dependency we
+    # need not take), so both backends return the raw user JSON and forge
+    # parses it here.
     if forge_name() == "gitlab":
-        print(delegate("glab", "api", "user", "--jq", ".username").strip())
-        return
-    print(delegate("gh", "api", "user", "--jq", ".login").strip())
+        key, out = "username", delegate("glab", "api", "user")
+    else:
+        key, out = "login", delegate("gh", "api", "user")
+    try:
+        print((json.loads(out).get(key) or "").strip())
+    except ValueError:
+        fail(f"cannot read {key!r} from the user JSON: {out!r}", 1)
 
 
 def cmd_issue_view(number):

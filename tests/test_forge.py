@@ -91,6 +91,7 @@ class ForgeTests(unittest.TestCase):
             "state": "OPEN",
             "url": "https://github.com/example/project/issues/12",
             "labels": [{"name": "factory"}],
+            "updatedAt": "2026-12-16T09:00:00Z",
             "comments": [{"author": {"login": "bob"}, "body": "hi",
                           "createdAt": "2026-12-16T10:00:00Z"}],
         }))
@@ -98,7 +99,7 @@ class ForgeTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.calls(),
                          [["gh", "issue", "view", "12", "--json",
-                           "number,title,body,author,state,url,labels,comments"]])
+                           "number,title,body,author,state,url,labels,comments,updatedAt"]])
         self.assertEqual(json.loads(res.stdout), {
             "number": 12,
             "title": "Add a subtract function",
@@ -107,6 +108,7 @@ class ForgeTests(unittest.TestCase):
             "state": "OPEN",
             "url": "https://github.com/example/project/issues/12",
             "labels": ["factory"],
+            "updatedAt": "2026-12-16T09:00:00Z",
             "comments": [{"author": "bob", "body": "hi",
                           "createdAt": "2026-12-16T10:00:00Z"}],
         })
@@ -133,17 +135,19 @@ class ForgeTests(unittest.TestCase):
             "author": {"login": "alice"}, "state": "OPEN",
             "url": "https://github.com/example/project/issues/12",
             "labels": [{"name": "factory"}],
+            "updatedAt": "2026-12-16T09:00:00Z",
         }]))
         res = self.run_forge("issue", "list", "--label", "factory", "--state", "open")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.calls(),
                          [["gh", "issue", "list", "--label", "factory", "--state", "open",
                            "--limit", "200", "--json",
-                           "number,title,body,author,state,url,labels"]])
+                           "number,title,body,author,state,url,labels,updatedAt"]])
         self.assertEqual(json.loads(res.stdout), [{
             "number": 12, "title": "T", "body": "B", "author": "alice",
             "state": "OPEN", "url": "https://github.com/example/project/issues/12",
-            "labels": ["factory"], "comments": [],
+            "labels": ["factory"], "updatedAt": "2026-12-16T09:00:00Z",
+            "comments": [],
         }])
 
     def test_github_mr_view_accepts_a_branch_and_maps_is_draft(self):
@@ -326,7 +330,8 @@ class ForgeTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.calls(), [
             ["glab", "issue", "view", "12", "--output", "json"],
-            ["glab", "api", "projects/:fullpath/issues/12/notes", "--paginate"],
+            ["glab", "api", "projects/:fullpath/issues/12/notes?sort=asc",
+             "--paginate"],
         ])
         self.assertEqual(json.loads(res.stdout), {
             "number": 12,
@@ -336,6 +341,7 @@ class ForgeTests(unittest.TestCase):
             "state": "OPEN",
             "url": "https://gitlab.example.com/g/p/-/issues/12",
             "labels": ["factory"],
+            "updatedAt": "",
             "comments": [{"author": "bob", "body": "hi",
                           "createdAt": "2026-12-16T10:00:00Z"}],
         })
@@ -590,6 +596,24 @@ class ForgeTests(unittest.TestCase):
 
     # ---- Setup errors and tracing ------------------------------------------
 
+    def test_github_whoami_parses_the_api_user_json(self):
+        self.config()
+        self.respond(stdout=json.dumps({"login": "alice"}))
+        res = self.run_forge("whoami")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [["gh", "api", "user"]])
+        self.assertEqual(res.stdout, "alice\n")
+
+    def test_gitlab_whoami_parses_the_api_user_json_without_jq(self):
+        # Some glab versions ship without the --jq flag, so forge parses the
+        # JSON itself instead of delegating the filtering.
+        self.config(forge="gitlab")
+        self.respond(stdout=json.dumps({"username": "alice"}))
+        res = self.run_forge("whoami")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [["glab", "api", "user"]])
+        self.assertEqual(res.stdout, "alice\n")
+
     def test_missing_config_is_a_setup_error(self):
         res = self.run_forge("whoami")
         self.assertEqual(res.returncode, 2)
@@ -644,11 +668,11 @@ class ForgeTests(unittest.TestCase):
 
     def test_debug_traces_the_delegated_command(self):
         self.config()
-        self.respond(stdout="alice\n")
+        self.respond(stdout=json.dumps({"login": "alice"}))
         traced = self.run_forge("whoami", env={"FACTORY_DEBUG": "1"})
         self.assertEqual(traced.returncode, 0, traced.stderr)
-        self.assertIn("forge: gh api user --jq .login", traced.stderr)
-        self.respond(stdout="alice\n")
+        self.assertIn("forge: gh api user", traced.stderr)
+        self.respond(stdout=json.dumps({"login": "alice"}))
         quiet = self.run_forge("whoami")
         self.assertEqual(quiet.returncode, 0, quiet.stderr)
         self.assertEqual(quiet.stderr, "")
