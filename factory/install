@@ -2,7 +2,7 @@
 """Drop the OpenCode factory into another project checkout.
 
 Usage:
-  factory/install [--force] [--forge github|gitlab] <project-directory>
+  factory/install [--force] [--forge github|gitlab|gitea] <project-directory>
 
 Copies the harness-neutral factory (scripts, gate, config, dashboard) and the
 OpenCode-specific agents and command. Runtime state (factory/jobs, .worktrees)
@@ -80,11 +80,11 @@ def parse_args(argv):
         elif arg == "--forge":
             forge = queue.pop(0) if queue else None
             if forge is None:
-                die("--forge needs a value (github or gitlab)")
+                die("--forge needs a value (github, gitlab or gitea)")
         else:
             args.append(arg)
-    if forge is not None and forge not in ("github", "gitlab"):
-        die(f"unknown forge {forge!r} (expected github or gitlab)")
+    if forge is not None and forge not in ("github", "gitlab", "gitea"):
+        die(f"unknown forge {forge!r} (expected github, gitlab or gitea)")
     if len(args) != 1:
         die(__doc__.strip())
     return force, forge, args[0]
@@ -108,6 +108,8 @@ def detect_forge(host):
         return "github", "no origin remote"
     if "gitlab" in host.lower():
         return "gitlab", None
+    if "gitea" in host.lower():
+        return "gitea", None
     if "github" in host.lower():
         return "github", None
     return "github", f"origin host {host} is not a forge I recognise"
@@ -200,7 +202,8 @@ def main(argv):
     if warning:
         print(f"install: {warning};", file=sys.stderr)
         print(f'install: wrote "forge": "{value}" in factory/config.json — edit it to '
-              '"gitlab" for a self-hosted GitLab, or re-run with --forge gitlab',
+              '"gitlab" or "gitea" for a self-hosted forge, or re-run with '
+              '--forge gitlab or --forge gitea',
               file=sys.stderr)
 
     print(f"installed the OpenCode factory into {target}")

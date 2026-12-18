@@ -135,6 +135,8 @@ class InstallTests(unittest.TestCase):
             ("git@gitlab.example.com:group/project.git", "gitlab", None),
             ("https://gitlab.com/group/project.git", "gitlab", None),
             ("ssh://git@gitlab.example.com/group/project", "gitlab", None),
+            ("git@gitea.example.com:group/project.git", "gitea", None),
+            ("https://gitea.com/group/project", "gitea", None),
             ("https://git.example.org/group/project", "github", "not a forge I recognise"),
         ]
         for index, (url, expected, warning) in enumerate(cases):
@@ -149,6 +151,7 @@ class InstallTests(unittest.TestCase):
                 else:
                     self.assertIn(warning, res.stderr)
                     self.assertIn("--forge gitlab", res.stderr)
+                    self.assertIn("--forge gitea", res.stderr)
 
     def test_install_warns_when_there_is_no_origin_remote(self):
         target = self.fresh_target("no-origin")
@@ -166,11 +169,21 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(config["forge"], "gitlab")
         self.assertEqual(res.stderr, "")
 
+    def test_install_accepts_forge_gitea(self):
+        target = self.fresh_target(
+            "gitea", "https://git.media1.intra/acostanza/project.git")
+        res = run([str(INSTALL), "--forge", "gitea", str(target)])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        config = json.loads((target / "factory" / "config.json").read_text())
+        self.assertEqual(config["forge"], "gitea")
+        self.assertEqual(res.stderr, "")
+
     def test_install_rejects_an_unknown_forge_flag(self):
         target = self.fresh_target("unknown-forge")
         res = run([str(INSTALL), "--forge", "bitbucket", str(target)])
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("bitbucket", res.stderr)
+        self.assertIn("github, gitlab or gitea", res.stderr)
 
     def test_install_refuses_to_rewrite_a_live_config(self):
         target = self.fresh_target("live")
