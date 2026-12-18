@@ -17,6 +17,7 @@ EXPECTED_CONFIG = {
     "max_rounds": 3,
     "base_branch": "main",
     "merge_method": "squash",
+    "test_command": "",
     "labels": {
         "queue": "factory",
         "needs_info": "factory:needs-info",

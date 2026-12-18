@@ -299,6 +299,33 @@ else
   fi
 fi
 
+# --- 4. Project tests ---------------------------------------------------------
+# The command comes from the factory's own config.json, never the project's: a
+# branch must not choose what it is judged by. It runs inside the project with
+# forge credentials removed and a hard timeout. No command configured is a
+# loud SKIP, not a silent pass.
+test_cmd="$(python3 -I -c '
+import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("test_command") or "")
+except Exception:
+    print("")
+' "$FACTORY_HOME/factory/config.json")"
+if [[ -z "$test_cmd" ]]; then
+  skip "project tests (no test_command in factory/config.json; the gate only checks syntax)"
+else
+  test_out="$tmp/project-tests.log"
+  if (cd "$PROJECT" && env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN \
+        -u GITHUB_ENTERPRISE_TOKEN -u GITLAB_TOKEN -u GLAB_TOKEN -u GITLAB_ACCESS_TOKEN \
+        -u CI_JOB_TOKEN timeout "${FACTORY_TEST_TIMEOUT:-1500}" bash -c "$test_cmd") >"$test_out" 2>&1; then
+    pass "project tests ($test_cmd)"
+  else
+    rc=$?
+    fail "project tests ($test_cmd) exited $rc"
+    tail -n 40 "$test_out" | while IFS= read -r line; do note "$line"; done
+  fi
+fi
+
 if ((failures == 0)); then
   echo "OK: all checks passed"
 else

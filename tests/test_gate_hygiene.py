@@ -7,8 +7,10 @@ must not freeze the factory forever.
 """
 
 import ast
+import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -71,6 +73,70 @@ class InterpreterIsolationTests(unittest.TestCase):
                              "the gate imported the project's yaml.py")
             self.assertNotIn("PyYAML is required", res.stdout + res.stderr)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+
+class ProjectTestsInGateTests(unittest.TestCase):
+    """checks.sh runs the factory's `test_command` against the project."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.factory = root / "factory-home"
+        (self.factory / "factory").mkdir(parents=True)
+        shutil.copy2(REPO / "factory" / "checks.sh", self.factory / "factory" / "checks.sh")
+        self.project = root / "project"
+        self.project.mkdir()
+
+    def run_checks(self, test_command=None, project_config=None, extra_env=None):
+        config = {} if test_command is None else {"test_command": test_command}
+        (self.factory / "factory" / "config.json").write_text(json.dumps(config))
+        if project_config is not None:
+            (self.project / "factory").mkdir(exist_ok=True)
+            (self.project / "factory" / "config.json").write_text(json.dumps(project_config))
+        env = {**os.environ, "FACTORY_PROJECT": str(self.project),
+               "FACTORY_BASE": "no-such-base", **(extra_env or {})}
+        return subprocess.run(
+            ["bash", str(self.factory / "factory" / "checks.sh")],
+            capture_output=True, text=True, timeout=120, env=env,
+        )
+
+    def test_a_broken_python_file_fails_the_gate_when_tests_are_configured(self):
+        (self.project / "app.py").write_text("def (\n")
+        res = self.run_checks("python3 -m py_compile app.py")
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("FAIL  project tests", res.stdout)
+        self.assertIn("SyntaxError", res.stdout)
+
+    def test_passing_tests_pass_the_gate(self):
+        res = self.run_checks("true")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("PASS  project tests", res.stdout)
+
+    def test_no_test_command_is_skipped_loudly(self):
+        for config in (None, ""):
+            res = self.run_checks(config)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("SKIP  project tests", res.stdout)
+
+    def test_tests_run_inside_the_project(self):
+        (self.project / "marker.txt").write_text("here")
+        res = self.run_checks("test -f marker.txt")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_the_project_cannot_choose_its_own_test_command(self):
+        res = self.run_checks("false", project_config={"test_command": "true"})
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+
+    def test_forge_credentials_are_not_visible_to_the_tests(self):
+        out = self.project / "seen.txt"
+        res = self.run_checks(
+            'printf "%s|%s|%s" "${GH_TOKEN-}" "${GITLAB_TOKEN-}" "${KEEP_ME-}" > seen.txt',
+            extra_env={"GH_TOKEN": "ghp_secret", "GITLAB_TOKEN": "glpat_secret",
+                       "KEEP_ME": "visible"},
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(out.read_text(), "||visible")
 
 
 class SubprocessTimeoutTests(unittest.TestCase):

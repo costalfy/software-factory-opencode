@@ -93,6 +93,14 @@ writing the factory settings to `.opencode/opencode.json` instead. Runtime state
 (`factory/jobs/`, `.worktrees/`) is never copied. Use `--force` to replace an
 existing installation. Run `/factory run` in the project to drain its queue.
 
+**Project tests.** Set `test_command` in `factory/config.json` (for example
+`"pytest -q"`) and the gate runs it inside the job's worktree. A failing command
+fails the gate; an empty one prints `SKIP  project tests`, so a green gate then
+only means the syntax checks passed. The command is read from the factory's own
+config, never the branch's, and it runs without forge tokens (`GH_TOKEN`,
+`GITLAB_TOKEN`, …) and with a timeout (`FACTORY_TEST_TIMEOUT`, 1500 s by default).
+It is not a sandbox: the tests still have network and filesystem access.
+
 Then enable **branch protection** on the base branch: require pull requests,
 disallow direct pushes, and make the static gate a required status check. That
 is the server-side backstop for the permission rules — even a misbehaving agent
