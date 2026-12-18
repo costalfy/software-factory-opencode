@@ -17,8 +17,8 @@ Usage:
   forge mr close <n>
   forge label create --name N --color C --description D [--repo R]
 
-The forge comes from factory/config.json ("forge": "github" or "gitlab",
-default github); both backends normalize to one schema. Exit codes: 0
+The forge comes from factory/config.json ("forge": "github", "gitlab" or
+"gitea", default github); every backend normalizes to one schema. Exit codes: 0
 success, 1 the backend failed, 2 setup or usage error. FACTORY_DEBUG=1
 echoes the delegated command on stderr.
 """
@@ -40,7 +40,7 @@ SUBCOMMANDS = frozenset({
     ("mr", "comment"), ("mr", "merge"), ("mr", "close"),
     ("label", "create"),
 })
-FORGES = ("github", "gitlab")
+FORGES = ("github", "gitlab", "gitea")
 MERGE_METHODS = ("squash", "merge", "rebase")
 DEBUG = bool(os.environ.get("FACTORY_DEBUG"))
 # A forge CLI call is network-bound; none may hang the factory forever.
@@ -49,6 +49,8 @@ TIMEOUT = 120
 ISSUE_FIELDS = "number,title,body,author,state,url,labels,updatedAt"
 ISSUE_VIEW_FIELDS = "number,title,body,author,state,url,labels,comments,updatedAt"
 MR_FIELDS = "number,title,body,author,state,isDraft,url,labels"
+GITEA_ISSUE_FIELDS = "number,title,body,author,state,url,labels,updated_at"
+GITEA_MR_FIELDS = "number,title,body,author,state,draft,url,labels"
 
 _config = None
 
@@ -77,7 +79,7 @@ def config():
 def forge_name():
     value = config().get("forge", "github")
     if value not in FORGES:
-        fail(f'unknown forge "{value}" in factory/config.json (expected github or gitlab)', 2)
+        fail(f'unknown forge "{value}" in factory/config.json (expected github, gitlab or gitea)', 2)
     return value
 
 
@@ -102,6 +104,11 @@ def delegate(*args):
     if res.returncode:
         fail(first_line(res.stderr or res.stdout) or f"{args[0]} failed", 1)
     return res.stdout
+
+
+def gt(*args):
+    """Run gt without ever letting it prompt."""
+    return delegate("gt", *args, "--no-input")
 
 
 def emit(obj):
@@ -147,9 +154,16 @@ def state_of(value):
     return {"OPENED": "OPEN"}.get(str(value).upper(), str(value).upper())
 
 
+def is_draft_title(title):
+    """Gitea (and GitLab) mark a draft by a title prefix."""
+    return title.lower().startswith(("wip:", "[wip]"))
+
+
 def author_of(raw):
     """The author's login, whichever spelling the forge used."""
     author = raw.get("author") or {}
+    if isinstance(author, str):
+        return author
     return author.get("login") or author.get("username") or ""
 
 
@@ -191,12 +205,22 @@ def normalize_mr(raw):
         "url": raw.get("url") or raw.get("web_url") or "",
         "labels": label_names(raw.get("labels")),
         "draft": bool(raw.get("isDraft") or raw.get("work_in_progress")
+                      or raw.get("draft")
                       or title.startswith("Draft:")
-                      or title.startswith("WIP:")),
+                      or is_draft_title(title)),
     }
 
 
 def fetch_issue(number):
+    if forge_name() == "gitea":
+        # gt's JSON "comments" is a count, so the text comes from a second call.
+        raw = json.loads(gt("issue", "view", str(number), "--json",
+                            GITEA_ISSUE_FIELDS))
+        raw["comments"] = json.loads(gt("issue", "comment", "list",
+                                        str(number), "--json",
+                                        "author,body,created_at",
+                                        "--limit", "1000"))
+        return raw
     if forge_name() == "gitlab":
         raw = json.loads(delegate("glab", "issue", "view", str(number),
                                   "--output", "json"))
@@ -213,6 +237,8 @@ def fetch_issue(number):
 
 
 def fetch_mr(ref):
+    if forge_name() == "gitea":
+        return json.loads(gt("pr", "view", str(ref), "--json", GITEA_MR_FIELDS))
     if forge_name() == "gitlab":
         return json.loads(delegate("glab", "mr", "view", str(ref),
                                    "--output", "json"))
@@ -229,6 +255,8 @@ def cmd_whoami():
     # parses it here.
     if forge_name() == "gitlab":
         key, out = "username", delegate("glab", "api", "user")
+    elif forge_name() == "gitea":
+        key, out = "login", gt("api", "user")
     else:
         key, out = "login", delegate("gh", "api", "user")
     try:
@@ -242,6 +270,14 @@ def cmd_issue_view(number):
 
 
 def cmd_issue_list(label, state):
+    if forge_name() == "gitea":
+        args = ["issue", "list"]
+        if label:
+            args += ["--label", label]
+        args += ["--state", state, "--limit", "200", "--json",
+                 GITEA_ISSUE_FIELDS]
+        emit([normalize_issue(row) for row in json.loads(gt(*args))])
+        return
     if forge_name() == "gitlab":
         args = ["glab", "issue", "list"]
         if label:
@@ -315,6 +351,13 @@ def cmd_mr_view(ref):
 
 
 def cmd_mr_list(head, state):
+    if forge_name() == "gitea":
+        args = ["pr", "list"]
+        if head:
+            args += ["--head", head]
+        args += ["--state", state, "--json", "number,url"]
+        emit(json.loads(gt(*args)))
+        return
     if forge_name() == "gitlab":
         args = ["glab", "mr", "list"]
         if head:

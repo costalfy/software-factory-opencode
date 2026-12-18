@@ -14,7 +14,7 @@ from support import REPO
 FORGE = REPO / "factory" / "bin" / "forge"
 
 FAKE = '''#!/usr/bin/env python3
-"""Fake gh/glab/git: append the argv as JSON, replay <n>.out/.err/.status."""
+"""Fake gh/glab/gt/git: append the argv as JSON, replay <n>.out/.err/.status."""
 import json, os, pathlib, sys
 
 log = pathlib.Path(os.environ["FAKE_LOG"])
@@ -35,6 +35,8 @@ sys.exit(int(status.read_text()) if status.exists() else 0)
 CONFIG = {"merge_method": "squash", "base_branch": "main"}
 
 MR_FIELDS = "number,title,body,author,state,isDraft,url,labels"
+GITEA_ISSUE_FIELDS = "number,title,body,author,state,url,labels,updated_at"
+GITEA_MR_FIELDS = "number,title,body,author,state,draft,url,labels"
 
 
 class ForgeTests(unittest.TestCase):
@@ -48,7 +50,7 @@ class ForgeTests(unittest.TestCase):
         shutil.copy2(FORGE, self.script)
         self.fakebin = base / "fakebin"
         self.fakebin.mkdir()
-        for name in ("gh", "glab", "git"):
+        for name in ("gh", "glab", "gt", "git"):
             fake = self.fakebin / name
             fake.write_text(FAKE)
             fake.chmod(0o755)
@@ -628,6 +630,120 @@ class ForgeTests(unittest.TestCase):
         self.assertIn("ci_must_pass", res.stderr)
         self.assertEqual(res.stdout, "")
 
+    # ---- Gitea translation table (spec section 5) ---------------------------
+
+    def gitea_issue(self, **overrides):
+        issue = {"number": 12, "title": "T", "body": "B", "author": "alice",
+                 "state": "open",
+                 "url": "https://gitea.example.com/g/p/issues/12",
+                 "labels": [], "updated_at": "2026-12-18T09:00:00Z"}
+        issue.update(overrides)
+        return issue
+
+    def gitea_mr(self, **overrides):
+        mr = {"number": 34, "title": "T", "body": "B", "author": "alice",
+              "state": "open", "draft": False,
+              "url": "https://gitea.example.com/g/p/pulls/34", "labels": []}
+        mr.update(overrides)
+        return mr
+
+    def test_gitea_issue_view_reads_comments_with_a_second_call(self):
+        self.config(forge="gitea")
+        self.respond(stdout=json.dumps(self.gitea_issue(
+            title="Add a subtract function",
+            labels=[{"name": "factory", "color": "00ff00"}])))
+        self.respond(stdout=json.dumps([
+            {"author": "bob", "body": "hi",
+             "created_at": "2026-12-18T10:00:00Z"}]))
+        res = self.run_forge("issue", "view", "12")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [
+            ["gt", "issue", "view", "12", "--json", GITEA_ISSUE_FIELDS,
+             "--no-input"],
+            ["gt", "issue", "comment", "list", "12", "--json",
+             "author,body,created_at", "--limit", "1000", "--no-input"],
+        ])
+        self.assertEqual(json.loads(res.stdout), {
+            "number": 12,
+            "title": "Add a subtract function",
+            "body": "B",
+            "author": "alice",
+            "state": "OPEN",
+            "url": "https://gitea.example.com/g/p/issues/12",
+            "labels": ["factory"],
+            "updatedAt": "2026-12-18T09:00:00Z",
+            "comments": [{"author": "bob", "body": "hi",
+                          "createdAt": "2026-12-18T10:00:00Z"}],
+        })
+
+    def test_gitea_issue_view_tolerates_no_comments(self):
+        self.config(forge="gitea")
+        self.respond(stdout=json.dumps(self.gitea_issue()))
+        self.respond(stdout="[]")
+        res = self.run_forge("issue", "view", "12")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout)["comments"], [])
+
+    def test_gitea_issue_list_asks_for_the_normalized_fields(self):
+        self.config(forge="gitea")
+        self.respond(stdout=json.dumps([self.gitea_issue()]))
+        self.respond(stdout=json.dumps([self.gitea_issue()]))
+        first = self.run_forge("issue", "list", "--label", "factory",
+                               "--state", "open")
+        second = self.run_forge("issue", "list", "--state", "all")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.calls(), [
+            ["gt", "issue", "list", "--label", "factory", "--state", "open",
+             "--limit", "200", "--json", GITEA_ISSUE_FIELDS, "--no-input"],
+            ["gt", "issue", "list", "--state", "all", "--limit", "200",
+             "--json", GITEA_ISSUE_FIELDS, "--no-input"],
+        ])
+        self.assertEqual(json.loads(first.stdout)[0]["number"], 12)
+
+    def test_gitea_mr_view_maps_state_and_accepts_a_branch(self):
+        self.config(forge="gitea")
+        self.respond(stdout=json.dumps(self.gitea_mr(state="merged")))
+        res = self.run_forge("mr", "view", "factory/001-test")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [
+            ["gt", "pr", "view", "factory/001-test", "--json",
+             GITEA_MR_FIELDS, "--no-input"]])
+        out = json.loads(res.stdout)
+        self.assertEqual(out["state"], "MERGED")
+        self.assertIs(out["draft"], False)
+        self.assertEqual(out["author"], "alice")
+
+    def test_gitea_mr_view_derives_draft_from_the_title(self):
+        self.config(forge="gitea")
+        for title in ("WIP: T", "[wip] T", "Wipe the cache"):
+            self.respond(stdout=json.dumps(self.gitea_mr(title=title)))
+        results = [self.run_forge("mr", "view", "34") for _ in range(3)]
+        for res in results:
+            self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual([json.loads(r.stdout)["draft"] for r in results],
+                         [True, True, False])
+
+    def test_gitea_mr_list_filters_by_head_and_state(self):
+        self.config(forge="gitea")
+        rows = [{"number": 34, "url": "https://gitea.example.com/g/p/pulls/34"}]
+        self.respond(stdout=json.dumps(rows))
+        res = self.run_forge("mr", "list", "--head", "factory/001-test",
+                             "--state", "merged")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [
+            ["gt", "pr", "list", "--head", "factory/001-test", "--state",
+             "merged", "--json", "number,url", "--no-input"]])
+        self.assertEqual(json.loads(res.stdout), rows)
+
+    def test_gitea_whoami_parses_the_api_user_json(self):
+        self.config(forge="gitea")
+        self.respond(stdout=json.dumps({"login": "alice"}))
+        res = self.run_forge("whoami")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [["gt", "api", "user", "--no-input"]])
+        self.assertEqual(res.stdout, "alice\n")
+
     # ---- Setup errors and tracing ------------------------------------------
 
     def test_github_whoami_parses_the_api_user_json(self):
@@ -666,13 +782,13 @@ class ForgeTests(unittest.TestCase):
         res = self.run_forge("whoami")
         self.assertEqual(res.returncode, 2)
         self.assertIn("bitbucket", res.stderr)
-        self.assertIn("github or gitlab", res.stderr)
+        self.assertIn("github, gitlab or gitea", res.stderr)
 
-    def test_invalid_merge_method_is_a_setup_error_on_both_forges(self):
+    def test_invalid_merge_method_is_a_setup_error_on_every_forge(self):
         # argparse does not validate the config-derived --method default, so
         # forge itself must reject an unknown merge_method before any backend
         # call: exit 2, never GitHub's exit 1 and never a GitLab silent fallback.
-        for forge in ("github", "gitlab"):
+        for forge in ("github", "gitlab", "gitea"):
             self.config(forge=forge, merge_method="reorg")
             with self.subTest(forge=forge):
                 res = self.run_forge("mr", "merge", "34")
@@ -691,6 +807,15 @@ class ForgeTests(unittest.TestCase):
             env={"PATH": f"{self.fakebin}{os.pathsep}{Path(sys.executable).parent}"})
         self.assertEqual(res.returncode, 2)
         self.assertIn("glab", res.stderr)
+
+    def test_missing_gt_is_a_setup_error(self):
+        self.config(forge="gitea")
+        (self.fakebin / "gt").unlink()
+        res = self.run_forge(
+            "whoami",
+            env={"PATH": f"{self.fakebin}{os.pathsep}{Path(sys.executable).parent}"})
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("gt", res.stderr)
 
     def test_backend_failure_propagates_as_exit_1(self):
         self.config()
