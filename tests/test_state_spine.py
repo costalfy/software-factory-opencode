@@ -404,6 +404,50 @@ class StateSpineTests(unittest.TestCase):
         job = job_mod.advance(job_mod.resolve("001-test"), "merging")
         self.assertEqual(job["stage"], "merging")
 
+    def _stale_approve_job(self, **overrides):
+        job_mod = load_script("job")
+        configure(job_mod, self.root)
+        make_job(self.root, stage="approve", round=1, **overrides)
+        round1 = self.root / "factory" / "jobs" / "001-test" / "round-1"
+        round1.mkdir(parents=True)
+        (round1 / "review-code.md").write_text("VERDICT: PASS\n")
+        return job_mod
+
+    def test_approve_goes_back_to_gate_when_commits_landed_after_the_review(self):
+        job_mod = self._stale_approve_job(reviewed_commit="old111",
+                                          reviews={"code": "PASS"}, gate="PASS")
+        job_mod.git = lambda j, *args, **kw: subprocess.CompletedProcess(
+            args, 0, "new222\n", "")
+        job = job_mod.advance(job_mod.resolve("001-test"), "gate")
+        self.assertEqual(job["stage"], "gate")
+        self.assertEqual(job["round"], 2)
+        self.assertIsNone(job["reviewed_commit"])
+        self.assertEqual(job["reviews"], {})
+        self.assertTrue((self.root / "factory" / "jobs" / "001-test" / "round-2").is_dir())
+
+    def test_approve_without_a_reviewed_commit_can_go_back_to_gate(self):
+        job_mod = self._stale_approve_job()
+        job_mod.git = lambda j, *args, **kw: subprocess.CompletedProcess(
+            args, 0, "new222\n", "")
+        job = job_mod.advance(job_mod.resolve("001-test"), "gate")
+        self.assertEqual(job["stage"], "gate")
+
+    def test_approve_refuses_gate_when_the_reviews_are_current(self):
+        job_mod = self._stale_approve_job(reviewed_commit="old111")
+        job_mod.git = lambda j, *args, **kw: subprocess.CompletedProcess(
+            args, 0, "old111\n", "")
+        with self.assertRaises(job_mod.Refused):
+            job_mod.advance(job_mod.resolve("001-test"), "gate")
+
+    def test_stale_review_message_names_a_legal_move(self):
+        job_mod = self._stale_approve_job(reviewed_commit="old111")
+        (self.root / "factory" / "jobs" / "001-test" / "decision.md").write_text("APPROVE\n")
+        job_mod.git = lambda j, *args, **kw: subprocess.CompletedProcess(
+            args, 0, "new222\n", "")
+        with self.assertRaises(job_mod.Refused) as caught:
+            job_mod.advance(job_mod.resolve("001-test"), "merging")
+        self.assertIn("job advance 001-test gate", str(caught.exception))
+
     # ---- `job create` is serialised across processes and threads -------------
 
     def test_concurrent_creates_serialise_on_one_concurrency_slot(self):

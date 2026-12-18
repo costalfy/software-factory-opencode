@@ -160,6 +160,9 @@ finished:
 - `APPROVE`: `factory/bin/job merge <id>`. It syncs the branch with the base,
   runs the gate again, pushes, calls `factory/bin/forge mr merge`, and ends in
   `merged`. If any of that fails it moves the job to `needs-human` and says why.
+- Commits landed after the review (`job merge` or `advance … merging` says so,
+  or the job has no `reviewed_commit`): `factory/bin/job advance <id> gate`
+  opens a new round. Run the gate and the reviews again for the new HEAD.
 - `ESCALATE`: `factory/bin/job advance <id> needs-human`. It marks the PR ready,
   posts the decision on it and labels the issue `factory:needs-human`.
 

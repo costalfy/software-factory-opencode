@@ -54,7 +54,7 @@ TRANSITIONS = {
     "build": {"gate", "needs-human"},
     "gate": {"review", "build", "needs-human"},
     "review": {"approve", "build", "needs-human"},
-    "approve": {"merging", "needs-human"},
+    "approve": {"merging", "gate", "needs-human"},
     "merging": {"needs-human"},
     "needs-human": {"build", "rejected"},
 }
@@ -533,6 +533,14 @@ def advance(job, stage):
             else:
                 next_round(job)
 
+    elif old == "approve" and stage == "gate":
+        # The way out when commits landed after the review: judge the new HEAD
+        # in a fresh round, with its own gate and reviews.
+        head = git(job, "rev-parse", "HEAD").stdout.strip()
+        require(job.get("reviewed_commit") != head,
+                "the reviews already cover HEAD; use `job advance` to merging or needs-human")
+        next_round(job)
+
     elif old == "approve":
         want = "APPROVE" if stage == "merging" else "ESCALATE"
         line = first_line(d / "decision.md")
@@ -542,7 +550,8 @@ def advance(job, stage):
             reviewed = job.get("reviewed_commit")
             require(reviewed == head,
                     f"commits landed after the review (HEAD {head[:7]}, reviewed "
-                    f"{(reviewed or 'never')[:7]}); run the gate and the reviews again")
+                    f"{(reviewed or 'never')[:7]}); run `factory/bin/job advance {job['id']} gate`, "
+                    "then the gate and the reviews again")
 
     elif old == "needs-human":
         feedback = sorted(d.glob("feedback-*.md"))
