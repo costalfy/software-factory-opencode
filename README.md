@@ -41,7 +41,9 @@ approver ── APPROVE → sync, re-run gate, factory/bin/forge mr merge
 ```
 
 `APPROVE` runs `factory/bin/job merge`: it syncs with the base branch, re-runs
-the gate, pushes, calls `factory/bin/forge mr merge`, and cleans up the branch.
+the gate, pushes, calls `factory/bin/forge mr merge --sha <HEAD>`, and cleans up the
+branch. The forge itself (`gh pr merge --match-head-commit`, `glab mr merge --sha`)
+refuses the merge if anything was pushed to the PR after that gated commit.
 `ESCALATE` is reserved for the approver's enumerated conditions — failed criteria
 or changes in money/access/identity, deploy/CI/hosting, schemas/production
 data/dependencies, or product/business decisions. The load-bearing rule: **no

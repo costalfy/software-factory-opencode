@@ -229,6 +229,40 @@ class ForgeTests(unittest.TestCase):
         self.assertIn("OPEN", res.stderr)
         self.assertEqual(res.stdout, "")
 
+    def test_github_mr_merge_pins_the_head_commit_when_given_a_sha(self):
+        self.config()
+        self.respond(stdout="")
+        self.respond(stdout=json.dumps({
+            "number": 34, "title": "T", "body": "B",
+            "author": {"login": "alice"}, "state": "MERGED", "isDraft": False,
+            "url": "https://github.com/example/project/pull/34", "labels": [],
+        }))
+        res = self.run_forge("mr", "merge", "34", "--sha", "abc1234def")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls()[0],
+                         ["gh", "pr", "merge", "34", "--squash",
+                          "--match-head-commit", "abc1234def"])
+
+    def test_gitlab_mr_merge_pins_the_head_commit_when_given_a_sha(self):
+        self.config(forge="gitlab")
+        self.respond(stdout="")
+        self.respond(stdout=json.dumps(self.gitlab_mr(state="merged")))
+        res = self.run_forge("mr", "merge", "34", "--sha", "abc1234def")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls()[0],
+                         ["glab", "mr", "merge", "34", "--squash",
+                          "--sha", "abc1234def", "--auto-merge=false", "--yes"])
+
+    def test_mr_merge_refuses_a_sha_that_is_not_a_commit_id(self):
+        for forge in ("github", "gitlab"):
+            self.config(forge=forge)
+            for bad in ("--admin", "main", "abc", "abc1234; rm -rf /"):
+                with self.subTest(forge=forge, sha=bad):
+                    res = self.run_forge("mr", "merge", "34", f"--sha={bad}")
+                    self.assertEqual(res.returncode, 2)
+                    self.assertEqual(res.stdout, "")
+        self.assertEqual(self.calls(), [])
+
     def test_github_mr_list_state_mapping(self):
         self.config()
         rows = [{"number": 34, "url": "https://github.com/example/project/pull/34"}]

@@ -13,7 +13,7 @@ Usage:
   forge mr create [--draft] --title T --body B [--base B] [--label L]...
   forge mr ready <n>
   forge mr comment <n> --body TEXT
-  forge mr merge <n> [--method squash|merge|rebase]
+  forge mr merge <n> [--method squash|merge|rebase] [--sha <commit>]
   forge mr close <n>
   forge label create --name N --color C --description D [--repo R]
 
@@ -26,6 +26,7 @@ echoes the delegated command on stderr.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -376,28 +377,41 @@ def cmd_mr_comment(number, body):
     delegate("gh", "pr", "comment", str(number), "--body", body)
 
 
-def merge(number, method):
-    """The backend-specific half of mr merge."""
+def commit_id(value):
+    """A full or abbreviated hex commit id: never a flag or free text."""
+    if not re.fullmatch(r"[0-9a-fA-F]{7,64}", value):
+        raise argparse.ArgumentTypeError(f"not a commit id: {value!r}")
+    return value
+
+
+def merge(number, method, sha=None):
+    """The backend-specific half of mr merge. With sha, the forge itself
+    refuses the merge if the head moved since that commit was reviewed."""
     if forge_name() == "gitlab":
         args = ["glab", "mr", "merge", str(number)]
         if method == "squash":
             args += ["--squash"]
         elif method == "rebase":
             args += ["--rebase"]
+        if sha:
+            args += ["--sha", sha]
         args += ["--auto-merge=false", "--yes"]
         delegate(*args)
         return
-    delegate("gh", "pr", "merge", str(number), f"--{method}")
+    args = ["gh", "pr", "merge", str(number), f"--{method}"]
+    if sha:
+        args += ["--match-head-commit", sha]
+    delegate(*args)
 
 
-def cmd_mr_merge(number, method):
+def cmd_mr_merge(number, method, sha=None):
     # argparse validates CLI values against choices but not the config-derived
     # default, so an unknown merge_method in config.json must fail here,
     # before any backend call: exit 2, never a fallback merge.
     if method not in MERGE_METHODS:
         fail(f'unknown merge_method "{method}" in factory/config.json'
              f" (expected {', '.join(MERGE_METHODS)})", 2)
-    merge(number, method)                 # backend specific
+    merge(number, method, sha)            # backend specific
     raw = fetch_mr(number)
     state = normalize_mr(raw)["state"]
     if state != "MERGED":
@@ -494,6 +508,8 @@ def main(argv):
     p.add_argument("number")
     p.add_argument("--method", default=config().get("merge_method", "squash"),
                    choices=MERGE_METHODS)
+    p.add_argument("--sha", type=commit_id,
+                   help="merge only if the head is still this commit")
     p = mr_sub.add_parser("close", help="close a merge request")
     p.add_argument("number")
 
@@ -532,7 +548,7 @@ def main(argv):
         elif args.subcommand == "comment":
             cmd_mr_comment(args.number, args.body)
         elif args.subcommand == "merge":
-            cmd_mr_merge(args.number, args.method)
+            cmd_mr_merge(args.number, args.method, args.sha)
         elif args.subcommand == "close":
             cmd_mr_close(args.number)
     elif args.command == "label":

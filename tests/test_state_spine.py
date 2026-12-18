@@ -154,7 +154,11 @@ class StateSpineTests(unittest.TestCase):
         job_mod.sync = lambda j: j
         job_mod.save = lambda j: calls.append(("save", j["stage"]))
         job_mod.advance = lambda j, stage: (transitions.append(stage), j)[1]
-        job_mod.git = lambda j, *args, check=True: Result()
+        class Head(Result):
+            stdout = "feed1234abcd\n"
+
+        job_mod.git = lambda j, *args, check=True: (
+            Head() if args[:2] == ("rev-parse", "HEAD") else Result())
         job_mod.run = lambda args, **kwargs: calls.append(("run", args)) or Result()
         job_mod.pr_state = lambda j: "OPEN"
         job_mod.forge = lambda *args: calls.append(("forge", args)) or ""
@@ -169,7 +173,8 @@ class StateSpineTests(unittest.TestCase):
 
         self.assertEqual(transitions[-1], "merged")
         self.assertIn(("forge", ("mr", "ready", "34")), calls)
-        self.assertIn(("forge", ("mr", "merge", "34")), calls)
+        # The merge is pinned to the exact commit that was synced, gated and pushed.
+        self.assertIn(("forge", ("mr", "merge", "34", "--sha", "feed1234abcd")), calls)
         self.assertTrue(any(call[0] == "run" and "--delete" in call[1] for call in calls))
 
     def test_merge_escalates_when_sync_conflicts(self):

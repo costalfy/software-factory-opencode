@@ -727,7 +727,10 @@ def cmd_merge(job):
         git(job, "push", "origin", job["branch"])
         if forge_json("mr", "view", str(job["pr"]))["draft"]:
             forge("mr", "ready", str(job["pr"]))
-        forge("mr", "merge", str(job["pr"]))
+        # Pin the merge to the commit that was just synced, gated and pushed:
+        # anything pushed to the PR since then makes the forge refuse.
+        head = git(job, "rev-parse", "HEAD").stdout.strip()
+        forge("mr", "merge", str(job["pr"]), "--sha", head)
     except Refused as e:
         return fail(f"The merge failed:\n\n```\n{e}\n```")
     # The forge may already have deleted the branch on merge.
