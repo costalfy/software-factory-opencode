@@ -251,7 +251,8 @@ class DocsTests(unittest.TestCase):
 
     def test_readme_documents_both_forges(self):
         text = (REPO / "README.md").read_text()
-        for phrase in ('"forge"', "factory/bin/forge mr merge", "gitlab.com", "--forge"):
+        for phrase in ('"forge"', "factory/bin/forge mr merge", "gitlab.com", "--forge",
+                       "gitea", "gt auth login"):
             self.assertIn(phrase, text, phrase)
 
     def test_readme_documents_branch_protection(self):
@@ -265,5 +266,6 @@ class DocsTests(unittest.TestCase):
     def test_factory_readme_documents_the_forge_contract(self):
         text = (REPO / "factory/README.md").read_text()
         for phrase in ("glab auth login", "--auto-merge=false", "mr note create",
-                       "factory/install --force", "factory/config.json"):
+                       "factory/install --force", "factory/config.json",
+                       "gt auth login", "--forge gitea", "WIP:"):
             self.assertIn(phrase, text, phrase)

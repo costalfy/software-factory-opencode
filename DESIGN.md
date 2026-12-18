@@ -49,7 +49,7 @@ approver (opus) ── APPROVE  → sync with main, gate again, factory/bin/forg
 ```
 
 The load-bearing insight: **the deterministic stages are plain Python + `git` +
-`forge` — the one file that knows whether `gh` or `glab` runs underneath**, and
+`forge` — the one file that knows whether `gh`, `glab` or `gt` runs underneath**, and
 only the *agents* and the *orchestrator prompt* are LLM/harness specific.
 
 | Piece | File | Harness-specific? |

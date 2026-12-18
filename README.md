@@ -42,7 +42,7 @@ approver ── APPROVE → sync, re-run gate, factory/bin/forge mr merge
 
 `APPROVE` runs `factory/bin/job merge`: it syncs with the base branch, re-runs
 the gate, pushes, calls `factory/bin/forge mr merge --sha <HEAD>`, and cleans up the
-branch. The forge itself (`gh pr merge --match-head-commit`, `glab mr merge --sha`)
+branch. The forge itself (`gh pr merge --match-head-commit`, `glab mr merge --sha`, `gt pr merge --match-head-commit`)
 refuses the merge if anything was pushed to the PR after that gated commit.
 `ESCALATE` is reserved for the approver's enumerated conditions — failed criteria
 or changes in money/access/identity, deploy/CI/hosting, schemas/production
@@ -50,15 +50,18 @@ data/dependencies, or product/business decisions. The load-bearing rule: **no
 reviewer runs on a failing build, and only the approver's `APPROVE` triggers a
 merge.**
 
-## GitHub or GitLab
+## GitHub, GitLab or Gitea
 
-A project has exactly one forge, recorded as `"forge": "github"` or
-`"forge": "gitlab"` in `factory/config.json`. `factory/install` detects it from
-the `origin` remote (github.com, gitlab.com) and accepts `--forge github|gitlab`
-for a self-hosted GitLab whose hostname does not say so. Authentication stays with the CLI:
-`gh auth login` or `glab auth login` (`glab auth login --hostname gitlab.example.com`).
+A project has exactly one forge, recorded as `"forge": "github"`,
+`"forge": "gitlab"` or `"forge": "gitea"` in `factory/config.json`.
+`factory/install` detects it from the `origin` remote (github.com, gitlab.com,
+a host containing `gitea`) and accepts `--forge github|gitlab|gitea` for a
+self-hosted forge whose hostname does not say so. Authentication stays with the
+CLI: `gh auth login`, `glab auth login` (`glab auth login --hostname
+gitlab.example.com`) or `gt auth login` (`gt auth login --host
+https://gitea.example.com`). Gitea uses `gt`, the official Gitea CLI.
 Every factory script and agent talks to the forge through `factory/bin/forge`;
-none of them calls `gh` or `glab` directly.
+none of them calls `gh`, `glab` or `gt` directly.
 
 ## What is in this repository
 

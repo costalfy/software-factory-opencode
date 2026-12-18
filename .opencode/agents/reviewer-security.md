@@ -31,6 +31,9 @@ permissions:
     resource: "glab mr merge *"
     effect: deny
   - action: shell
+    resource: "gt pr merge *"
+    effect: deny
+  - action: shell
     resource: "git push origin HEAD:main"
     effect: deny
   - action: subagent

@@ -92,6 +92,7 @@ class AgentDefinitionsTests(unittest.TestCase):
             rules = permissions(frontmatter((AGENTS / f"{name}.md").read_text()))
             self.assertEqual(rules.get(("shell", "gh pr merge *")), "deny", name)
             self.assertEqual(rules.get(("shell", "glab mr merge *")), "deny", name)
+            self.assertEqual(rules.get(("shell", "gt pr merge *")), "deny", name)
             self.assertEqual(rules.get(("shell", "git push origin HEAD:main")),
                              "deny", name)
             self.assertEqual(rules.get(("shell", "factory/bin/forge mr merge *")),
@@ -139,8 +140,8 @@ class CommandTests(unittest.TestCase):
 
     def test_agents_never_call_a_forge_cli_directly(self):
         # Deny rules in the frontmatter legitimately name the commands they
-        # block; the prompt body is where a direct `gh`/`glab` call is a breach.
-        pattern = re.compile(r"\b(?:gh|glab)\s")
+        # block; the prompt body is where a direct `gh`/`glab`/`gt` call is a breach.
+        pattern = re.compile(r"\b(?:gh|glab|gt)\s")
         for path in list(AGENTS.glob("*.md")) + [COMMAND]:
             text = path.read_text()
             body = text.split("---\n", 2)[2] if text.startswith("---\n") else text
@@ -174,6 +175,7 @@ class ProjectConfigTests(unittest.TestCase):
         self.assertEqual(rules.get(("shell", "./factory/bin/forge mr merge *")), "ask")
         self.assertEqual(rules.get(("shell", "gh pr merge *")), "deny")
         self.assertEqual(rules.get(("shell", "glab mr merge *")), "deny")
+        self.assertEqual(rules.get(("shell", "gt pr merge *")), "deny")
         self.assertEqual(rules.get(("shell", "git push origin HEAD:main")), "deny")
 
     def test_job_state_machine_has_no_handoff_command(self):

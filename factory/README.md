@@ -119,18 +119,21 @@ A person can then give feedback with `job feedback` or merge the PR by hand.
 
 ## Forge
 
-`factory/config.json` records the project's forge as `"forge": "github"` or
-`"forge": "gitlab"`; the default is `github`. One project has exactly one forge,
-and every script and agent reaches it through `factory/bin/forge` — nothing in
-the factory calls `gh` or `glab` directly.
+`factory/config.json` records the project's forge as `"forge": "github"`,
+`"forge": "gitlab"` or `"forge": "gitea"`; the default is `github`. One project
+has exactly one forge, and every script and agent reaches it through
+`factory/bin/forge` — nothing in the factory calls `gh`, `glab` or `gt` directly.
 
 `factory/install` detects the forge from the `origin` remote: a host containing
-`gitlab` selects gitlab, one containing `github` selects github, and anything
-else falls back to github with a warning. For a self-hosted GitLab whose
-hostname does not say so, re-run the installer with `--forge gitlab`.
+`gitlab` selects gitlab, one containing `gitea` selects gitea, one containing
+`github` selects github, and anything else falls back to github with a warning.
+For a self-hosted forge whose hostname does not say so (such as
+`git.example.intra`), re-run the installer with `--forge gitlab` or
+`--forge gitea`.
 Authentication stays with the CLI: `gh auth login` for GitHub, `glab auth login`
 for GitLab (`glab auth login --hostname gitlab.example.com` for a self-hosted
-instance).
+instance) and `gt auth login --host https://gitea.example.com` for Gitea. In
+CI, `gt` reads `GITEA_TOKEN` plus `GITEA_CLI_HOST` and persists nothing.
 
 Two GitLab quirks are handled inside `factory/bin/forge`:
 
@@ -141,10 +144,26 @@ Two GitLab quirks are handled inside `factory/bin/forge`:
   and `forge` re-reads the MR afterwards, failing unless its state is already
   `merged`.
 
+Gitea quirks handled inside `factory/bin/forge` (it calls `gt`, the official
+Gitea CLI, with `--no-input` so nothing prompts):
+
+- A draft is a `WIP:` or `[WIP]` title prefix: Gitea 1.16 leaves `gt`'s `draft`
+  field false and `gt pr ready` reports "already ready". `forge` therefore reads
+  the title, and `mr ready` strips the prefix with `gt pr edit --title`.
+- `gt issue view --json comments` is only a count, so the comment text comes
+  from a second call, `gt issue comment list`.
+- `gt pr merge` is called with `--match-head-commit`, never `--admin` or
+  `--auto`, and `forge` re-reads the pull request, failing unless it is merged.
+- `factory/labels` needs no change: it goes through `forge label create`, which
+  is idempotent (`gt label create --force`).
+- Worktrees push over git, so the host must be reachable by SSH or have a
+  certificate git accepts; `gt` itself does not need this.
+
 Labels live on the forge, so re-run `factory/labels` after changing it.
 Existing installations without the `forge` key keep working as GitHub. To move
 a project to GitLab, set `"forge": "gitlab"` in `factory/config.json`, run
-`glab auth login` and re-run `factory/labels`. Warning: `factory/install --force`
+`glab auth login` and re-run `factory/labels`; for Gitea, set `"forge": "gitea"`
+and run `gt auth login` first. Warning: `factory/install --force`
 replaces `factory/config.json`, so customised `merge_method`, `labels` or
 `concurrency` edits are lost, and a plain re-install is refused while the
 factory is already installed; reserve `--force` for refreshing harness files.
