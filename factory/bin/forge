@@ -438,8 +438,9 @@ def cmd_label_create(name, color, description, repo):
             args += ["--repo", repo]
         if name in label_names(parse_pages(delegate(*args))):
             return
-        args = ["glab", "label", "create", "--name", name, "--color", color,
-                "--description", description]
+        # GitLab rejects a bare hex colour; it needs the leading "#".
+        args = ["glab", "label", "create", "--name", name,
+                "--color", "#" + color.lstrip("#"), "--description", description]
         if repo:
             args += ["--repo", repo]
         delegate(*args)

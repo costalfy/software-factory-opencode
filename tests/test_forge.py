@@ -566,7 +566,7 @@ class ForgeTests(unittest.TestCase):
             ["glab", "label", "list", "--output", "json", "-P", "100"],
             ["glab", "label", "list", "--output", "json", "-P", "100"],
             ["glab", "label", "create", "--name", "factory", "--color",
-             "1D76DB", "--description", "D"],
+             "#1D76DB", "--description", "D"],
         ])
 
     def test_gitlab_label_list_scopes_the_existence_check_to_the_repo(self):
@@ -581,7 +581,7 @@ class ForgeTests(unittest.TestCase):
             ["glab", "label", "list", "--output", "json", "-P", "100",
              "--repo", "owner/repo"],
             ["glab", "label", "create", "--name", "factory", "--color",
-             "1D76DB", "--description", "D", "--repo", "owner/repo"],
+             "#1D76DB", "--description", "D", "--repo", "owner/repo"],
         ])
 
     def test_gitlab_issue_create_reads_web_url(self):
