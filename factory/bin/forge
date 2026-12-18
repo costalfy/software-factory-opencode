@@ -305,6 +305,9 @@ def cmd_issue_list(label, state):
 
 
 def cmd_issue_comment(number, body):
+    if forge_name() == "gitea":
+        gt("issue", "comment", str(number), "--body", body)
+        return
     if forge_name() == "gitlab":
         delegate("glab", "issue", "note", str(number), "--message", body)
         return
@@ -312,6 +315,12 @@ def cmd_issue_comment(number, body):
 
 
 def cmd_issue_create(title, body, labels):
+    if forge_name() == "gitea":
+        args = ["issue", "create", "--title", title, "--body", body]
+        for label in split_labels(labels):
+            args += ["--label", label]
+        emit(json.loads(gt(*args, "--json", "number,url")))
+        return
     if forge_name() == "gitlab":
         args = ["glab", "api", "projects/:fullpath/issues", "-X", "POST",
                 "-f", f"title={title}", "-f", f"description={body}"]
@@ -330,6 +339,14 @@ def cmd_issue_create(title, body, labels):
 def cmd_issue_label(number, add, remove):
     if not add and not remove:
         fail("issue label needs --add or --remove", 2)
+    if forge_name() == "gitea":
+        args = ["issue", "edit", str(number)]
+        for label in split_labels([add] if add else []):
+            args += ["--add-label", label]
+        for label in split_labels([remove] if remove else []):
+            args += ["--remove-label", label]
+        gt(*args)
+        return
     if forge_name() == "gitlab":
         args = ["glab", "issue", "update", str(number)]
         for label in split_labels([add] if add else []):
@@ -380,6 +397,15 @@ def cmd_mr_list(head, state):
 
 
 def cmd_mr_create(draft, title, body, base, labels):
+    if forge_name() == "gitea":
+        args = ["pr", "create"]
+        if draft:
+            args += ["--draft"]
+        args += ["--title", title, "--body", body, "--base", base]
+        for label in split_labels(labels):
+            args += ["--label", label]
+        emit(json.loads(gt(*args, "--json", "number,url")))
+        return
     if forge_name() == "gitlab":
         args = ["glab", "mr", "create"]
         if draft:
@@ -405,7 +431,21 @@ def cmd_mr_create(draft, title, body, base, labels):
     emit(parse_url(delegate(*args)))
 
 
+def strip_draft_prefix(title):
+    return re.sub(r"^(?:\[wip\]|wip:)\s*", "", title, flags=re.I)
+
+
 def cmd_mr_ready(number):
+    if forge_name() == "gitea":
+        # Gitea 1.16 marks a draft only by its title and leaves gt's draft
+        # field false, so strip the prefix ourselves; pr ready flips a
+        # native draft and is a no-op otherwise.
+        title = normalize_mr(fetch_mr(number))["title"]
+        if is_draft_title(title):
+            gt("pr", "edit", str(number), "--title", strip_draft_prefix(title))
+        else:
+            gt("pr", "ready", str(number))
+        return
     if forge_name() == "gitlab":
         delegate("glab", "mr", "update", str(number), "--ready", "--yes")
         return
@@ -413,6 +453,9 @@ def cmd_mr_ready(number):
 
 
 def cmd_mr_comment(number, body):
+    if forge_name() == "gitea":
+        gt("pr", "comment", str(number), "--body", body)
+        return
     if forge_name() == "gitlab":
         delegate("glab", "mr", "note", "create", str(number), "--message",
                  body, "--resolvable=false")
@@ -430,6 +473,13 @@ def commit_id(value):
 def merge(number, method, sha=None):
     """The backend-specific half of mr merge. With sha, the forge itself
     refuses the merge if the head moved since that commit was reviewed."""
+    if forge_name() == "gitea":
+        args = ["pr", "merge", str(number), f"--{method}"]
+        if sha:
+            args += ["--match-head-commit", sha]
+        # --yes only skips gt's confirmation: the merge was already gated.
+        gt(*args, "--yes")
+        return
     if forge_name() == "gitlab":
         args = ["glab", "mr", "merge", str(number)]
         if method == "squash":
@@ -465,6 +515,9 @@ def cmd_mr_merge(number, method, sha=None):
 
 
 def cmd_mr_close(number):
+    if forge_name() == "gitea":
+        gt("pr", "close", str(number))
+        return
     if forge_name() == "gitlab":
         delegate("glab", "mr", "close", str(number))
         return
@@ -472,6 +525,13 @@ def cmd_mr_close(number):
 
 
 def cmd_label_create(name, color, description, repo):
+    if forge_name() == "gitea":
+        args = ["label", "create", name, "--force", "--color",
+                color.lstrip("#"), "--description", description]
+        if repo:
+            args += ["--repo", repo]
+        gt(*args)
+        return
     if forge_name() == "gitlab":
         # glab label create fails on an existing label, so list first and
         # create only what is missing; --repo on both calls keeps the

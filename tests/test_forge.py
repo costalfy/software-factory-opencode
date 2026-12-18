@@ -256,7 +256,7 @@ class ForgeTests(unittest.TestCase):
                           "--sha", "abc1234def", "--auto-merge=false", "--yes"])
 
     def test_mr_merge_refuses_a_sha_that_is_not_a_commit_id(self):
-        for forge in ("github", "gitlab"):
+        for forge in ("github", "gitlab", "gitea"):
             self.config(forge=forge)
             for bad in ("--admin", "main", "abc", "abc1234; rm -rf /"):
                 with self.subTest(forge=forge, sha=bad):
@@ -743,6 +743,155 @@ class ForgeTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.calls(), [["gt", "api", "user", "--no-input"]])
         self.assertEqual(res.stdout, "alice\n")
+
+    def test_gitea_issue_create_reads_the_json(self):
+        self.config(forge="gitea")
+        created = {"number": 12,
+                   "url": "https://gitea.example.com/g/p/issues/12"}
+        self.respond(stdout=json.dumps(created))
+        res = self.run_forge("issue", "create", "--title", "T", "--body", "B",
+                             "--label", "factory")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [
+            ["gt", "issue", "create", "--title", "T", "--body", "B",
+             "--label", "factory", "--json", "number,url", "--no-input"]])
+        self.assertEqual(json.loads(res.stdout), created)
+
+    def test_gitea_issue_comment_and_label(self):
+        self.config(forge="gitea")
+        self.respond()
+        self.respond()
+        first = self.run_forge("issue", "comment", "12", "--body", "hi")
+        second = self.run_forge("issue", "label", "12", "--add", "a,b",
+                                "--remove", "c")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.calls(), [
+            ["gt", "issue", "comment", "12", "--body", "hi", "--no-input"],
+            ["gt", "issue", "edit", "12", "--add-label", "a", "--add-label",
+             "b", "--remove-label", "c", "--no-input"],
+        ])
+
+    def test_gitea_mr_create_keeps_a_multiline_body_in_one_argument(self):
+        self.config(forge="gitea")
+        body = "Closes #12\n\nSummary"
+        created = {"number": 34,
+                   "url": "https://gitea.example.com/g/p/pulls/34"}
+        self.respond(stdout=json.dumps(created))
+        res = self.run_forge("mr", "create", "--draft", "--title", "T",
+                             "--body", body, "--label", "factory")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [
+            ["gt", "pr", "create", "--draft", "--title", "T", "--body", body,
+             "--base", "main", "--label", "factory", "--json", "number,url",
+             "--no-input"]])
+        self.assertEqual(json.loads(res.stdout), created)
+
+    def test_gitea_mr_ready_strips_the_wip_prefix(self):
+        self.config(forge="gitea")
+        self.respond(stdout=json.dumps(self.gitea_mr(title="WIP: T")))
+        self.respond()
+        self.respond(stdout=json.dumps(self.gitea_mr(title="[WIP] T")))
+        self.respond()
+        for _ in range(2):
+            res = self.run_forge("mr", "ready", "34")
+            self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [
+            ["gt", "pr", "view", "34", "--json", GITEA_MR_FIELDS, "--no-input"],
+            ["gt", "pr", "edit", "34", "--title", "T", "--no-input"],
+            ["gt", "pr", "view", "34", "--json", GITEA_MR_FIELDS, "--no-input"],
+            ["gt", "pr", "edit", "34", "--title", "T", "--no-input"],
+        ])
+
+    def test_gitea_mr_ready_calls_pr_ready_when_the_title_is_clean(self):
+        self.config(forge="gitea")
+        self.respond(stdout=json.dumps(self.gitea_mr(title="T")))
+        self.respond()
+        res = self.run_forge("mr", "ready", "34")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls()[1],
+                         ["gt", "pr", "ready", "34", "--no-input"])
+
+    def test_gitea_mr_comment_and_close(self):
+        self.config(forge="gitea")
+        self.respond()
+        self.respond()
+        first = self.run_forge("mr", "comment", "34", "--body", "hi")
+        second = self.run_forge("mr", "close", "34")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.calls(), [
+            ["gt", "pr", "comment", "34", "--body", "hi", "--no-input"],
+            ["gt", "pr", "close", "34", "--no-input"],
+        ])
+
+    def test_gitea_mr_merge_pins_the_head_commit_and_rereads_the_state(self):
+        self.config(forge="gitea")
+        self.respond()
+        self.respond(stdout=json.dumps(self.gitea_mr(state="merged")))
+        res = self.run_forge("mr", "merge", "34", "--sha", "abc1234def")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.calls(), [
+            ["gt", "pr", "merge", "34", "--squash", "--match-head-commit",
+             "abc1234def", "--yes", "--no-input"],
+            ["gt", "pr", "view", "34", "--json", GITEA_MR_FIELDS, "--no-input"],
+        ])
+        self.assertEqual(json.loads(res.stdout), {"number": 34, "state": "MERGED"})
+
+    def test_gitea_mr_merge_methods(self):
+        self.config(forge="gitea")
+        for _ in range(3):
+            self.respond()
+            self.respond(stdout=json.dumps(self.gitea_mr(state="merged")))
+        for method in ("merge", "rebase"):
+            res = self.run_forge("mr", "merge", "34", "--method", method)
+            self.assertEqual(res.returncode, 0, res.stderr)
+        res = self.run_forge("mr", "merge", "34")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        merges = [c for c in self.calls() if c[1:3] == ["pr", "merge"]]
+        self.assertEqual(merges, [
+            ["gt", "pr", "merge", "34", "--merge", "--yes", "--no-input"],
+            ["gt", "pr", "merge", "34", "--rebase", "--yes", "--no-input"],
+            ["gt", "pr", "merge", "34", "--squash", "--yes", "--no-input"],
+        ])
+
+    def test_gitea_mr_merge_fails_when_the_state_is_not_merged(self):
+        self.config(forge="gitea")
+        self.respond()
+        self.respond(stdout=json.dumps(self.gitea_mr(state="open")))
+        res = self.run_forge("mr", "merge", "34")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("OPEN", res.stderr)
+        self.assertEqual(res.stdout, "")
+
+    def test_gitea_mr_merge_propagates_a_moved_head(self):
+        self.config(forge="gitea")
+        message = "the head of pull request x#34 (T) is d1164ed, not deadbee"
+        self.respond(status=1, stderr=f"{message}\n")
+        res = self.run_forge("mr", "merge", "34", "--sha", "deadbee")
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(res.stderr, f"forge: {message}\n")
+        self.assertEqual(res.stdout, "")
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_gitea_label_create_is_forced_and_drops_the_hash(self):
+        self.config(forge="gitea")
+        self.respond()
+        self.respond()
+        first = self.run_forge("label", "create", "--name", "factory",
+                               "--color", "#1D76DB", "--description", "D",
+                               "--repo", "owner/repo")
+        second = self.run_forge("label", "create", "--name", "factory",
+                                "--color", "1D76DB", "--description", "D")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.calls(), [
+            ["gt", "label", "create", "factory", "--force", "--color",
+             "1D76DB", "--description", "D", "--repo", "owner/repo",
+             "--no-input"],
+            ["gt", "label", "create", "factory", "--force", "--color",
+             "1D76DB", "--description", "D", "--no-input"],
+        ])
 
     # ---- Setup errors and tracing ------------------------------------------
 
